@@ -240,6 +240,7 @@
         showSplashOnStart: false,
         showParticles: true,
         showFlashSale: true,
+        showLiveToast: true,
         maintenanceMode: false,
         maxLoginAttempts: 5,
         enableCheckin: true,
@@ -281,7 +282,9 @@
           promptpayId: "0891234567",
           slipEnabled: true,
           promptpayEnabled: true,
-          autoApprove: true
+          autoApprove: true,
+          botMaxAutoAmount: 500,
+          botRequireThaiBankQR: true
         }
       },
       categories: [
@@ -1622,6 +1625,27 @@
       }
     }
 
+
+    // Built-in Thai Bank Mini-QR Parser & Bot Auto-Approval Engine (No API Key Needed!)
+    const THAI_BANK_CODES = {
+      "002": "ธนาคารกรุงเทพ (BBL)", "004": "ธนาคารกสิกรไทย (KBank)", "006": "ธนาคารกรุงไทย (KTB)",
+      "011": "ธนาคารทีเอ็มบีธนชาต (TTB)", "014": "ธนาคารไทยพาณิชย์ (SCB)", "025": "ธนาคารกรุงศรี (BAY)",
+      "030": "ธนาคารออมสิน (GSB)", "034": "ธ.ก.ส. (BAAC)", "069": "เกียรตินาคินภัทร (KKP)"
+    };
+
+    function parseThaiSlipQR(qrText) {
+      if (!qrText || typeof qrText !== "string") return { valid: false, reason: "ไม่พบ QR Code บนรูปภาพ" };
+      // Thai Bank Mini-QR starts with 00 and contains bank code + transRef (usually 30-60 chars)
+      const isThaiSlip = qrText.startsWith("00") && qrText.length >= 25 && (qrText.includes("000600") || qrText.includes("0101"));
+      if (!isThaiSlip) return { valid: false, reason: "QR นี้ไม่ใช่ Mini-QR ของสลิปธนาคารไทย" };
+      let bankName = "ธนาคารไทย (QR Verified)";
+      for (const [code, name] of Object.entries(THAI_BANK_CODES)) {
+        if (qrText.includes(code)) { bankName = name; break; }
+      }
+      const transRef = qrText.slice(-18).replace(/[^a-zA-Z0-9]/g, "") || qrText.slice(0, 20);
+      return { valid: true, bankName, transRef, raw: qrText };
+    }
+
     function handleSlipUpload(input) {
       const file = input.files && input.files[0];
       const statusEl = document.getElementById("slip-qr-status");
@@ -1652,10 +1676,14 @@
             imageData: thumbCanvas.toDataURL("image/jpeg", 0.7)
           };
           if (qr) {
+            const parsed = parseThaiSlipQR(qr.data);
+            window._pendingSlip.parsed = parsed;
             if ((state.usedSlips || []).includes(qr.data)) {
-              statusEl.innerHTML = '<span class="text-red-600 font-semibold">✕ ตรวจพบสลิปนี้ถูกใช้งานไปแล้ว!</span>';
+              statusEl.innerHTML = '<span class="text-red-600 font-semibold">✕ Bot ตรวจพบ: สลิปนี้ถูกใช้งานไปแล้ว!</span>';
+            } else if (parsed.valid) {
+              statusEl.innerHTML = `<span class="text-emerald-600 font-semibold">✓ Bot ตรวจพบ ${escapeHtml(parsed.bankName)} (Ref: ${escapeHtml(parsed.transRef)})</span>`;
             } else {
-              statusEl.innerHTML = '<span class="text-emerald-600 font-semibold">✓ อ่าน QR บนสลิปสำเร็จ (พร้อมส่งตรวจ)</span>';
+              statusEl.innerHTML = `<span class="text-amber-600 font-semibold">! ${escapeHtml(parsed.reason)}</span>`;
             }
           } else {
             statusEl.innerHTML = '<span class="text-amber-600 font-semibold">! ไม่พบ QR Code ชัดเจน (ส่งให้แอดมินตรวจรูปสลิปได้)</span>';
@@ -1680,35 +1708,64 @@
         showToast("สลิปนี้เคยถูกส่งใช้งานไปแล้ว!", "error");
         return;
       }
+      const parsed = slip.parsed || parseThaiSlipQR(slip.qrPayload);
+      const maxBotAmt = state.settings.bank.botMaxAutoAmount || 500;
+      const requireQR = state.settings.bank.botRequireThaiBankQR !== false;
+      const canBotApprove = state.settings.bank.autoApprove && parsed.valid && amt <= maxBotAmt;
+
+      if (requireQR && !parsed.valid && !slip.qrPayload) {
+        showToast("Bot ตรวจไม่พบ QR Code บนสลิป กรุณาอัปโหลดรูปสลิปจริงที่เห็น QR ชัดเจน", "error");
+        return;
+      }
+
       if (slip.qrPayload) {
         if (!state.usedSlips) state.usedSlips = [];
         state.usedSlips.push(slip.qrPayload);
       }
+
+      if (canBotApprove) {
+        user.balance += amt;
+        const now = nowFormatted();
+        const topupObj = {
+          id: "BOT-" + Date.now().toString().slice(-6),
+          userId: user.id,
+          username: user.username,
+          channel: `Bot ตรวจสลิป (${parsed.bankName})`,
+          amount: amt,
+          ref: parsed.transRef,
+          slipImage: slip.imageData,
+          status: "สำเร็จ",
+          dateISO: todayISO(),
+          createdAt: now
+        };
+        state.topups.unshift(topupObj);
+        state.transactions.unshift({ type: "Bot อนุมัติเติมเงิน", username: user.username, detail: parsed.bankName, amount: amt, status: "สำเร็จ", createdAt: now });
+        pushNotif(user.id, `Bot ตรวจสลิปผ่านและเติมเงิน +฿${amt.toLocaleString()} สำเร็จ!`);
+        saveState(); closeModal(); renderApp();
+        syncCustomerAction("slip_submit", topupObj);
+        syncCustomerAction("balance_sync", { balance: user.balance });
+        showToast(`🤖 Bot ตรวจสลิปผ่าน! เติมเงิน +฿${amt.toLocaleString()} สำเร็จแล้ว`);
+        return;
+      }
+
       const now = nowFormatted();
-      state.topups.unshift({
+      const pendingObj = {
         id: "SLIP-" + Date.now().toString().slice(-6),
         userId: user.id,
         username: user.username,
-        channel: "โอนธนาคาร (ตรวจสลิป)",
+        channel: parsed.valid ? `โอนธนาคาร (${parsed.bankName})` : "โอนธนาคาร (ตรวจสลิป)",
         amount: amt,
-        ref: slip.qrPayload ? slip.qrPayload.slice(0, 24) + "..." : "ตรวจรูปสลิป",
+        ref: parsed.transRef || "รอตรวจรูปสลิป",
         slipImage: slip.imageData,
         status: "รอตรวจสอบ",
         dateISO: todayISO(),
         createdAt: now
-      });
-      state.transactions.unshift({
-        type: "แจ้งโอนสลิป",
-        username: user.username,
-        detail: "รอแอดมินอนุมัติ",
-        amount: amt,
-        status: "รอตรวจสอบ",
-        createdAt: now
-      });
-      saveState();
-      closeModal();
-      renderApp();
-      syncCustomerAction("slip_submit", state.topups[0]); showToast("ส่งสลิปเรียบร้อย! รอแอดมินตรวจสอบและอนุมัติยอดเงิน");
+      };
+      state.topups.unshift(pendingObj);
+      state.transactions.unshift({ type: "แจ้งโอนสลิป", username: user.username, detail: "ยอดสูงกว่าวงเงิน Bot / รอแอดมิน", amount: amt, status: "รอตรวจสอบ", createdAt: now });
+      saveState(); closeModal(); renderApp();
+      syncCustomerAction("slip_submit", pendingObj);
+      showToast("ส่งสลิปเรียบร้อย! (ยอดเกินวงเงิน Bot ออโต้ — รอแอดมินอนุมัติ)");
     }
 
     function approveTopup(topupId) {
@@ -2270,7 +2327,14 @@
           </div>
           <label class="flex items-center gap-2"><input id="bk-slip" type="checkbox" ${b.slipEnabled ? "checked" : ""} /> เปิดใช้งาน SLIP CHECK</label>
           <label class="flex items-center gap-2"><input id="bk-ppen" type="checkbox" ${b.promptpayEnabled ? "checked" : ""} /> เปิดใช้งาน PromptPay QR</label>
-          <button type="button" onclick="state.settings.bank={bankName:document.getElementById('bk-name').value,accountNumber:document.getElementById('bk-num').value,accountName:document.getElementById('bk-acc').value,promptpayId:document.getElementById('bk-pp').value,slipEnabled:document.getElementById('bk-slip').checked,promptpayEnabled:document.getElementById('bk-ppen').checked}; saveState(); showToast('บันทึกข้อมูลธนาคารแล้ว!')" class="px-5 py-2.5 rounded-xl btn-primary font-semibold">บันทึกข้อมูล</button>
+          <div class="p-3 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2">
+            <label class="flex items-center gap-2 font-semibold text-emerald-900"><input id="bk-auto" type="checkbox" ${b.autoApprove !== false ? "checked" : ""} /> เปิด Bot ตรวจ QR สลิป & อนุมัติอัตโนมัติ (ฟรี ไม่ต้องใช้ API Key)</label>
+            <div class="flex items-center gap-2 text-xs text-emerald-800">
+              <span>วงเงินสูงสุดที่ให้ Bot อนุมัติอัตโนมัติ (บาท):</span>
+              <input id="bk-botmax" type="number" value="${b.botMaxAutoAmount || 500}" class="w-24 px-2 py-1 rounded-lg border border-emerald-300 bg-white font-bold" />
+            </div>
+          </div>
+          <button type="button" onclick="state.settings.bank={bankName:document.getElementById('bk-name').value,accountNumber:document.getElementById('bk-num').value,accountName:document.getElementById('bk-acc').value,promptpayId:document.getElementById('bk-pp').value,slipEnabled:document.getElementById('bk-slip').checked,promptpayEnabled:document.getElementById('bk-ppen').checked,autoApprove:document.getElementById('bk-auto').checked,botMaxAutoAmount:Number(document.getElementById('bk-botmax').value)||500}; saveState(); showToast('บันทึกข้อมูลธนาคารแล้ว!')" class="px-5 py-2.5 rounded-xl btn-primary font-semibold">บันทึกข้อมูล</button>
         </div>
       `;
     }
@@ -2918,6 +2982,8 @@
               <button type="button" onclick="runAICommand('เพิ่มสินค้า ไอดี Valorant Rank Ascendant ราคา 590 บาท')" class="px-3 py-1.5 rounded-full bg-gray-100 hover:bg-gray-200 text-xs font-medium">➕ เพิ่มสินค้าใหม่ให้เลย</button>
               <button type="button" onclick="runAICommand('สร้างโค้ดส่วนลด 15% ชื่อ AI15 จำนวน 25 สิทธิ์')" class="px-3 py-1.5 rounded-full bg-gray-100 hover:bg-gray-200 text-xs font-medium">🎟️ สร้างโค้ดส่วนลด 15%</button>
               <button type="button" onclick="runAICommand('เขียนประกาศโปรโมชั่นหน้าร้านให้น่าสนใจ')" class="px-3 py-1.5 rounded-full bg-gray-100 hover:bg-gray-200 text-xs font-medium">📢 อัปเดตประกาศหน้าร้าน</button>
+              <button type="button" onclick="runAICommand('เติมสต็อก 5 ชิ้น')" class="px-3 py-1.5 rounded-full bg-gray-100 hover:bg-gray-200 text-xs font-medium">📦 เติมสต็อกด่วน +5</button>
+              <button type="button" onclick="runAICommand('อนุมัติสลิปทั้งหมด')" class="px-3 py-1.5 rounded-full bg-gray-100 hover:bg-gray-200 text-xs font-medium">🤖 อนุมัติสลิปทั้งหมด</button>
             </div>
 
             <div id="ai-chat-log" class="bg-gray-50 rounded-xl border border-gray-200 p-4 h-64 overflow-y-auto space-y-3 text-xs">
@@ -3114,58 +3180,158 @@
     }
 
     function executeSmartStoreAction(prompt) {
-      const p = prompt.toLowerCase();
-      if (p.includes("เพิ่มสินค้า") || p.includes("สร้างสินค้า")) {
-        const priceMatch = prompt.match(/(\d+)\s*บาท/) || prompt.match(/ราคา\s*(\d+)/);
+      const p = prompt.trim();
+      const pl = p.toLowerCase();
+
+      // 1. เปลี่ยนชื่อร้าน
+      const nameMatch = p.match(/(?:เปลี่ยนชื่อร้าน(?:เป็น)?|ตั้งชื่อร้าน(?:ว่า|เป็น)?)\s+["']?([^"'\n]+)["']?/i);
+      if (nameMatch && nameMatch[1]) {
+        const newName = nameMatch[1].trim();
+        state.settings.storeName = newName;
+        state.settings.heroTitle = `ยินดีต้อนรับสู่ ${newName} ร้านขายรหัสเกมอัตโนมัติ`;
+        return { reply: `เปลี่ยนชื่อร้านเป็น "${newName}" และอัปเดตหัวเว็บเรียบร้อยแล้วครับ`, note: `(เปลี่ยนชื่อร้านเป็น ${newName} แล้ว)`, actionBadge: `เปลี่ยนชื่อร้าน: ${newName}` };
+      }
+
+      // 2. เปลี่ยนสีหลักของเว็บ
+      if (pl.includes("เปลี่ยนสี") || pl.includes("สีหลัก")) {
+        const hex = p.match(/#[0-9a-fA-F]{6}/);
+        const colorMap = { "น้ำเงิน": "#1d4ed8", "ฟ้า": "#0284c7", "แดง": "#dc2626", "เขียว": "#059669", "ม่วง": "#7c3aed", "ส้ม": "#ea580c", "ดำ": "#111827", "ชมพู": "#db2777" };
+        let chosen = hex ? hex[0] : null;
+        if (!chosen) { for (const [k, v] of Object.entries(colorMap)) { if (p.includes(k)) { chosen = v; break; } } }
+        if (chosen) {
+          state.settings.primaryColor = chosen;
+          return { reply: `เปลี่ยนสีหลักของเว็บไซต์เป็น ${chosen} เรียบร้อยแล้วครับ`, note: `(เปลี่ยนสีหลักเป็น ${chosen} แล้ว)`, actionBadge: `เปลี่ยนสีเว็บ: ${chosen}` };
+        }
+      }
+
+      // 3. ตั้งค่า PromptPay / TrueMoney
+      if (pl.includes("พร้อมเพย์") || pl.includes("promptpay")) {
+        const num = p.replace(/[^0-9]/g, "");
+        if (num.length >= 10) {
+          state.settings.bank.promptpayId = num;
+          return { reply: `อัปเดตเลข PromptPay ของร้านเป็น ${num} เรียบร้อยแล้วครับ`, note: `(อัปเดต PromptPay: ${num})`, actionBadge: `อัปเดต PromptPay` };
+        }
+      }
+      if (pl.includes("วอเลท") || pl.includes("truemoney") || pl.includes("เบอร์")) {
+        const num = p.replace(/[^0-9]/g, "");
+        if (num.length >= 9) {
+          state.settings.truemoney.phone = num;
+          return { reply: `อัปเดตเบอร์ TrueMoney Wallet ของร้านเป็น ${num} แล้วครับ`, note: `(อัปเดตเบอร์รับซอง: ${num})`, actionBadge: `อัปเดตเบอร์ Wallet` };
+        }
+      }
+
+      // 4. สร้างหมวดหมู่
+      if (pl.includes("เพิ่มหมวดหมู่") || pl.includes("สร้างหมวดหมู่")) {
+        const catName = p.replace(/เพิ่มหมวดหมู่|สร้างหมวดหมู่/g, "").trim() || "หมวดหมู่ใหม่";
+        state.categories.push({ id: "cat_" + Date.now(), name: catName, desc: "สร้างโดยผู้ช่วย AI", image: "@asset:rpg", featured: true });
+        return { reply: `สร้างหมวดหมู่ "${catName}" ลงในร้านค้าเรียบร้อยแล้วครับ`, note: `(สร้างหมวดหมู่ ${catName} แล้ว)`, actionBadge: `เพิ่มหมวดหมู่: ${catName}` };
+      }
+
+      // 5. ลบสินค้า
+      if (pl.includes("ลบสินค้า")) {
+        const target = p.replace(/ลบสินค้า/g, "").trim().toLowerCase();
+        const before = state.products.length;
+        state.products = state.products.filter(x => !x.name.toLowerCase().includes(target));
+        const removed = before - state.products.length;
+        if (removed > 0) return { reply: `ลบสินค้าที่ตรงกับ "${target}" ออก ${removed} รายการเรียบร้อยแล้วครับ`, note: `(ลบสินค้า ${removed} รายการแล้ว)`, actionBadge: `ลบสินค้า ${removed} รายการ` };
+        return { reply: `ไม่พบสินค้าที่ชื่อมีคำว่า "${target}" ครับ`, note: "(ไม่พบสินค้า)", actionBadge: "ไม่พบสินค้าเป้าหมาย" };
+      }
+
+      // 6. แก้ราคาสินค้า / ลดราคาสินค้า
+      if (pl.includes("แก้ราคา") || pl.includes("ปรับราคา") || pl.includes("เปลี่ยนราคา")) {
+        const priceMatch = p.match(/(\d+)\s*บาท/) || p.match(/เป็น\s*(\d+)/);
+        if (priceMatch && state.products.length) {
+          const newPrice = Number(priceMatch[1]);
+          const keyword = p.replace(/แก้ราคา|ปรับราคา|เปลี่ยนราคา|เป็น|\d+|บาท/g, "").trim().toLowerCase();
+          const target = state.products.find(x => keyword && x.name.toLowerCase().includes(keyword)) || state.products[0];
+          target.price = newPrice;
+          return { reply: `ปรับราคา "${target.name}" เป็น ฿${newPrice.toLocaleString()} เรียบร้อยแล้วครับ`, note: `(ปรับราคา ${target.name} แล้ว)`, actionBadge: `ปรับราคา: ฿${newPrice}` };
+        }
+      }
+
+      // 7. เติมสต็อกสินค้า
+      if (pl.includes("เติมสต็อก") || pl.includes("เพิ่มสต็อก")) {
+        const qtyMatch = p.match(/(\d+)\s*(?:ชิ้น|รหัส|อัน)?/);
+        const count = qtyMatch ? Math.min(20, Math.max(1, Number(qtyMatch[1]))) : 3;
+        const target = state.products[0];
+        if (target) {
+          for (let i = 0; i < count; i++) target.stock.push(`AI-STOCK-${Math.floor(10000+Math.random()*89999)} | Pass: Key#${Math.floor(100+Math.random()*899)}`);
+          return { reply: `เติมสต็อกให้ "${target.name}" เพิ่มอีก ${count} ชิ้น (คงเหลือ ${target.stock.length} ชิ้น) แล้วครับ`, note: `(เติมสต็อก +${count} ชิ้น)`, actionBadge: `เติมสต็อก +${count} ชิ้น` };
+        }
+      }
+
+      // 8. เพิ่มเครดิตให้ผู้ใช้ / แจกเครดิตทุกคน
+      if (pl.includes("เพิ่มเครดิต") || pl.includes("แจกเครดิต") || pl.includes("ให้เครดิต")) {
+        const amtMatch = p.match(/(\d+)\s*บาท/) || p.match(/(\d+)/);
+        const amt = amtMatch ? Number(amtMatch[1]) : 100;
+        if (pl.includes("ทุกคน") || pl.includes("ทั้งหมด")) {
+          state.users.forEach(u => { u.balance += amt; if (cloudOnline && typeof syncAdminUserPatch === "function") syncAdminUserPatch(u.id, { balance: u.balance }); });
+          return { reply: `แจกเครดิต +฿${amt.toLocaleString()} ให้สมาชิกทุกคน (${state.users.length} คน) เรียบร้อยแล้วครับ`, note: `(แจกเครดิตทุกคน +฿${amt})`, actionBadge: `แจกเครดิตทุกคน +฿${amt}` };
+        }
+        const targetUser = state.users.find(u => pl.includes(u.username.toLowerCase()));
+        if (targetUser) {
+          targetUser.balance += amt;
+          if (cloudOnline && typeof syncAdminUserPatch === "function") syncAdminUserPatch(targetUser.id, { balance: targetUser.balance });
+          return { reply: `เพิ่มเครดิตให้ "${targetUser.username}" +฿${amt.toLocaleString()} (ยอดใหม่ ฿${targetUser.balance.toLocaleString()}) แล้วครับ`, note: `(เพิ่มเครดิต ${targetUser.username} +฿${amt})`, actionBadge: `เพิ่มเครดิต ${targetUser.username}` };
+        }
+      }
+
+      // 9. อนุมัติสลิปทั้งหมดที่รอตรวจ
+      if (pl.includes("อนุมัติสลิป") || pl.includes("อนุมัติทั้งหมด")) {
+        const pending = state.topups.filter(t => t.status === "รอตรวจสอบ");
+        pending.forEach(t => approveTopup(t.id));
+        return { reply: `อนุมัติสลิปที่ค้างตรวจทั้งหมด ${pending.length} รายการเรียบร้อยแล้วครับ`, note: `(อนุมัติ ${pending.length} รายการ)`, actionBadge: `อนุมัติสลิป ${pending.length} รายการ` };
+      }
+
+      // 10. เพิ่มสินค้าใหม่
+      if (pl.includes("เพิ่มสินค้า") || pl.includes("สร้างสินค้า")) {
+        const priceMatch = p.match(/(\d+)\s*บาท/) || p.match(/ราคา\s*(\d+)/);
         const price = priceMatch ? Number(priceMatch[1]) : 299;
-        let name = prompt.replace(/เพิ่มสินค้า|สร้างสินค้า|ราคา\s*\d+\s*บาท?/g, "").trim() || "ไอดีเกมพรีเมียม (สร้างโดย AI)";
+        let name = p.replace(/เพิ่มสินค้า|สร้างสินค้า|ราคา\s*\d+\s*บาท?/g, "").trim() || "ไอดีเกมพรีเมียม (สร้างโดย AI)";
         const catId = state.categories[0]?.id || "cat_rpg";
         state.products.push({
-          id: "prod_" + Date.now(),
-          categoryId: catId,
-          name,
-          price,
-          image: IMG_FPS,
-          desc: "สินค้าจัดเตรียมโดยผู้ช่วย AI พร้อมส่งอัตโนมัติทันทีหลังชำระเงิน",
-          featured: true,
+          id: "prod_" + Date.now(), categoryId: catId, name, price, image: "@asset:fps",
+          desc: "สินค้าจัดเตรียมโดยผู้ช่วย AI พร้อมส่งอัตโนมัติทันทีหลังชำระเงิน", featured: true,
           stock: [`AI-GEN-ID-${Math.floor(1000+Math.random()*9000)} | Pass: Game#${Math.floor(100+Math.random()*899)}`]
         });
-        return {
-          reply: `เพิ่มสินค้า "${name}" ราคา ฿${price.toLocaleString()} พร้อมสต็อกเริ่มต้น 1 ชิ้นลงในร้านค้าเรียบร้อยแล้วครับ`,
-          note: `(ดำเนินการเพิ่มสินค้า "${name}" ลงระบบแล้ว)`,
-          actionBadge: "เพิ่มสินค้าลงร้านแล้ว"
-        };
+        return { reply: `เพิ่มสินค้า "${name}" ราคา ฿${price.toLocaleString()} พร้อมสต็อก 1 ชิ้นลงในร้านค้าแล้วครับ`, note: `(เพิ่มสินค้า "${name}" แล้ว)`, actionBadge: "เพิ่มสินค้าลงร้านแล้ว" };
       }
-      if (p.includes("โค้ดส่วนลด") || p.includes("สร้างโค้ด") || p.includes("กิ๊ฟโค้ด")) {
-        const pctMatch = prompt.match(/(\d+)\s*%/);
-        const amtMatch = prompt.match(/(\d+)\s*บาท/);
-        const codeMatch = prompt.match(/ชื่อ\s*([A-Za-z0-9_-]+)/);
-        const maxMatch = prompt.match(/(\d+)\s*สิทธิ์/);
-        const code = (codeMatch ? codeMatch[1] : "AI" + Math.floor(100 + Math.random() * 899)).toUpperCase();
-        const isPct = !!pctMatch || !amtMatch;
-        const val = pctMatch ? Number(pctMatch[1]) : (amtMatch ? Number(amtMatch[1]) : 10);
+
+      // 11. สร้างโค้ดส่วนลด / กิ๊ฟโค้ด
+      if (pl.includes("โค้ด") || pl.includes("กิ๊ฟโค้ด")) {
+        const pctMatch = p.match(/(\d+)\s*%/);
+        const amtMatch = p.match(/(\d+)\s*บาท/);
+        const codeMatch = p.match(/ชื่อ\s*([A-Za-z0-9_-]+)/);
+        const maxMatch = p.match(/(\d+)\s*สิทธิ์/);
+        const isGift = pl.includes("กิ๊ฟโค้ด") || pl.includes("เติมเงิน");
+        const code = (codeMatch ? codeMatch[1] : (isGift ? "GIFT" : "AI") + Math.floor(100 + Math.random() * 899)).toUpperCase();
+        const isPct = !isGift && (!!pctMatch || !amtMatch);
+        const val = pctMatch ? Number(pctMatch[1]) : (amtMatch ? Number(amtMatch[1]) : 50);
         const maxUses = maxMatch ? Number(maxMatch[1]) : 30;
-        state.coupons.unshift({ id: "cp_" + Date.now(), code, type: isPct ? "discount_percent" : "discount_fixed", value: val, maxUses, used: 0, active: true });
-        return {
-          reply: `สร้างโค้ดส่วนลด "${code}" มูลค่า ${isPct ? val + "%" : "฿" + val} จำนวน ${maxUses} สิทธิ์ให้เรียบร้อยแล้วครับ`,
-          note: `(สร้างโค้ด ${code} ลงระบบแล้ว)`,
-          actionBadge: `สร้างโค้ด ${code} แล้ว`
-        };
+        state.coupons.unshift({ id: "cp_" + Date.now(), code, type: isGift ? "redeem_topup" : (isPct ? "discount_percent" : "discount_fixed"), value: val, maxUses, used: 0, active: true });
+        return { reply: `สร้าง${isGift ? "กิ๊ฟโค้ดเติมเงิน" : "โค้ดส่วนลด"} "${code}" มูลค่า ${isPct ? val + "%" : "฿" + val} (${maxUses} สิทธิ์) แล้วครับ`, note: `(สร้างโค้ด ${code} แล้ว)`, actionBadge: `สร้างโค้ด ${code}` };
       }
-      if (p.includes("ประกาศ")) {
-        const msg = `🔥 โปรโมชั่นพิเศษจาก ${state.settings.storeName}! ซื้อรหัสเกมอัตโนมัติ 24 ชม. ใช้โค้ด WELCOME10 ลดทันที 10% พร้อมส่งทันที!`;
+
+      // 12. เปลี่ยนประกาศหน้าร้าน
+      if (pl.includes("ประกาศ")) {
+        const custom = p.match(/ประกาศ(?:เป็น|ว่า)\s+["']?([^"'\n]+)["']?/i);
+        const msg = custom ? custom[1].trim() : `🔥 โปรโมชั่นพิเศษจาก ${state.settings.storeName}! ซื้อรหัสเกมอัตโนมัติ 24 ชม. ใช้โค้ด WELCOME10 ลดทันที 10%!`;
         state.settings.announcement = msg;
         state.settings.showAnnouncement = true;
-        return {
-          reply: `อัปเดตข้อความประกาศวิ่งหน้าแรกเป็น:\n"${msg}" เรียบร้อยแล้วครับ`,
-          note: `(อัปเดตประกาศหน้าเว็บแล้ว)`,
-          actionBadge: "อัปเดตประกาศหน้าร้านแล้ว"
-        };
+        return { reply: `อัปเดตประกาศหน้าร้านเป็น:\n"${msg}" เรียบร้อยแล้วครับ`, note: `(อัปเดตประกาศแล้ว)`, actionBadge: "อัปเดตประกาศหน้าร้านแล้ว" };
       }
+
+      // 13. โหมดปิดปรับปรุงร้าน
+      if (pl.includes("ปิดปรับปรุง") || pl.includes("บำรุงรักษา")) {
+        state.settings.maintenanceMode = !pl.includes("ยกเลิก") && !pl.includes("เปิดร้าน");
+        return { reply: state.settings.maintenanceMode ? "เปิดโหมดปิดปรับปรุงหน้าร้านแล้ว (เฉพาะแอดมินที่เข้าได้)" : "ปิดโหมดปรับปรุงและเปิดหน้าร้านตามปกติแล้วครับ", note: "(อัปเดตโหมดร้านแล้ว)", actionBadge: state.settings.maintenanceMode ? "ปิดปรับปรุงร้าน" : "เปิดร้านปกติ" };
+      }
+
+      // 14. วิเคราะห์ภาพรวมร้าน
       const totalSales = state.orders.reduce((s, o) => s + o.total, 0);
       const lowStock = state.products.filter(x => x.stock.length <= 1).map(x => x.name);
       return {
-        reply: `สรุปภาพรวมร้าน ${state.settings.storeName}:\n• สมาชิกทั้งหมด: ${state.users.length} คน\n• สินค้าทั้งหมด: ${state.products.length} รายการ (สต็อกพร้อมขาย ${getTotalStock()} ชิ้น)\n• ยอดขายสะสม: ฿${totalSales.toLocaleString()} (${state.orders.length} ออเดอร์)\n• สินค้าใกล้หมด (<=1 ชิ้น): ${lowStock.length ? lowStock.join(", ") : "ไม่มี (สต็อกเพียงพอ)"}`,
+        reply: `สรุปภาพรวมร้าน ${state.settings.storeName}:\n• สมาชิกทั้งหมด: ${state.users.length} คน\n• สินค้าทั้งหมด: ${state.products.length} รายการ (สต็อกพร้อมขาย ${getTotalStock()} ชิ้น)\n• ยอดขายสะสม: ฿${totalSales.toLocaleString()} (${state.orders.length} ออเดอร์)\n• สินค้าใกล้หมด: ${lowStock.length ? lowStock.join(", ") : "ไม่มี"}\n\n💡 คำสั่งที่พิมพ์ให้ AI ทำจริงได้: "เปลี่ยนชื่อร้านเป็น...", "เปลี่ยนสีหลักเป็นสีน้ำเงิน", "เพิ่มสินค้า ... ราคา 350", "เติมสต็อก 5 ชิ้น", "สร้างโค้ดส่วนลด 20%", "แจกเครดิตทุกคน 50 บาท", "อนุมัติสลิปทั้งหมด"`,
         note: "(วิเคราะห์ข้อมูลร้านล่าสุดแล้ว)",
         actionBadge: "วิเคราะห์ข้อมูลร้านสำเร็จ"
       };

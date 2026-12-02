@@ -215,6 +215,58 @@ app.post("/api/customer-action", authMiddleware, async (req, res) => {
   }
 });
 
+
+// Bank Slip & TrueMoney Auto-Verify Routes (works with SlipOK / TrueMoney API env vars, or falls back cleanly to free Admin 1-Click Approval)
+app.post("/api/verify-slip", authMiddleware, async (req, res) => {
+  try {
+    const { qrPayload, imageBase64 } = req.body || {};
+    if (!process.env.SLIPOK_API_URL || !process.env.SLIPOK_API_KEY) {
+      return res.status(503).json({ error: "SLIPOK_NOT_CONFIGURED" });
+    }
+    const r = await fetch(process.env.SLIPOK_API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-authorization": process.env.SLIPOK_API_KEY },
+      body: JSON.stringify({ data: qrPayload, files: imageBase64, log: true })
+    });
+    const result = await r.json();
+    if (!result.success || !result.data) return res.status(400).json({ error: result.message || "สลิปไม่ถูกต้อง" });
+    const amount = Number(result.data.amount || 0);
+    const transRef = String(result.data.transRef || "");
+    if (!transRef || amount <= 0) return res.status(400).json({ error: "ไม่พบยอดเงินในสลิป" });
+
+    await run(`UPDATE users SET balance = balance + ? WHERE id = ?`, [amount, req.user.id]);
+    const u = await get(`SELECT balance FROM users WHERE id = ?`, [req.user.id]);
+    res.json({ ok: true, amount, newBalance: Number(u.balance), transRef });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/api/verify-truemoney", authMiddleware, async (req, res) => {
+  try {
+    const { voucherUrl } = req.body || {};
+    const match = String(voucherUrl || "").match(/v=([a-zA-Z0-9]{18,40})/);
+    if (!match) return res.status(400).json({ error: "รูปแบบลิงก์ซองอั่งเปาไม่ถูกต้อง" });
+    if (!process.env.TRUEMONEY_API_URL || !process.env.TRUEMONEY_PHONE) {
+      return res.status(503).json({ error: "TRUEMONEY_NOT_CONFIGURED" });
+    }
+    const r = await fetch(process.env.TRUEMONEY_API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.TRUEMONEY_API_KEY || ""}` },
+      body: JSON.stringify({ voucher: match[1], phone: process.env.TRUEMONEY_PHONE })
+    });
+    const data = await r.json();
+    const amount = Number(data.amount || 0);
+    if (!data.success || amount <= 0) return res.status(400).json({ error: data.message || "รับซองไม่สำเร็จ" });
+
+    await run(`UPDATE users SET balance = balance + ? WHERE id = ?`, [amount, req.user.id]);
+    const u = await get(`SELECT balance FROM users WHERE id = ?`, [req.user.id]);
+    res.json({ ok: true, amount, newBalance: Number(u.balance) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get("*", (req, res) => res.sendFile(path.join(__dirname, "public", "index.html")));
 
 initDB().then(() => {
