@@ -185,6 +185,36 @@ app.post("/api/buy-product", authMiddleware, async (req, res) => {
   }
 });
 
+
+// Auto-save endpoint for all customer actions (reviews, tickets, checkin, gacha, pending slip)
+app.post("/api/customer-action", authMiddleware, async (req, res) => {
+  try {
+    const { action, payload } = req.body || {};
+    const row = await get(`SELECT value FROM settings WHERE key = 'store_state'`);
+    const store = row ? JSON.parse(row.value) : {};
+    const u = await get(`SELECT id, username, balance FROM users WHERE id = ?`, [req.user.id]);
+    if (!u) return res.status(404).json({ error: "User not found" });
+
+    if (action === "review" && payload) {
+      if (!Array.isArray(store.reviews)) store.reviews = [];
+      store.reviews.unshift({ ...payload, username: u.username });
+    } else if (action === "ticket" && payload) {
+      if (!Array.isArray(store.tickets)) store.tickets = [];
+      store.tickets.unshift({ ...payload, userId: u.id, username: u.username });
+    } else if (action === "slip_submit" && payload) {
+      if (!Array.isArray(store.topups)) store.topups = [];
+      store.topups.unshift({ ...payload, userId: u.id, username: u.username });
+    } else if (action === "balance_sync" && typeof payload?.balance === "number") {
+      await run(`UPDATE users SET balance = ? WHERE id = ?`, [Math.max(0, payload.balance), u.id]);
+    }
+
+    await run(`INSERT OR REPLACE INTO settings (key, value) VALUES ('store_state', ?)`, [JSON.stringify(store)]);
+    res.json({ ok: true, savedAt: new Date().toISOString() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get("*", (req, res) => res.sendFile(path.join(__dirname, "public", "index.html")));
 
 initDB().then(() => {

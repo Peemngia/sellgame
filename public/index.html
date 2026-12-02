@@ -406,10 +406,38 @@
     let carouselIdx = 0;
     let carouselTimer = null;
 
+
+    let lastAutoSavedAt = "";
+    let autoSaveTimer = null;
+    function scheduleAutoSaveToServer() {
+      lastAutoSavedAt = nowFormatted();
+      if (!cloudOnline) return;
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = setTimeout(() => {
+        const u = getCurrentUser();
+        if (u && u.role === "admin") {
+          pushAdminStoreToCloud();
+        }
+      }, 300);
+    }
+
+    async function syncCustomerAction(action, payload) {
+      if (!cloudOnline) return;
+      const jwt = localStorage.getItem("gamehub_jwt");
+      if (!jwt) return;
+      try {
+        await fetch("/api/customer-action", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${jwt}` },
+          body: JSON.stringify({ action, payload })
+        });
+      } catch {}
+    }
+
     function saveState() {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-        if (typeof pushAdminStoreToCloud === "function") pushAdminStoreToCloud();
+        if (typeof scheduleAutoSaveToServer === "function") scheduleAutoSaveToServer();
       } catch (e) {
         // Trim heavy slipImage thumbnails if quota is tight and retry
         try {
@@ -1680,7 +1708,7 @@
       saveState();
       closeModal();
       renderApp();
-      showToast("ส่งสลิปเรียบร้อย! รอแอดมินตรวจสอบและอนุมัติยอดเงิน");
+      syncCustomerAction("slip_submit", state.topups[0]); showToast("ส่งสลิปเรียบร้อย! รอแอดมินตรวจสอบและอนุมัติยอดเงิน");
     }
 
     function approveTopup(topupId) {
@@ -3552,7 +3580,7 @@
       if (!txt) return;
       if (!state.reviews) state.reviews = [];
       state.reviews.unshift({ id: "rev_" + Date.now(), productId: pid, username: user.username, rating: 5, comment: txt, at: todayISO() });
-      saveState(); openProductDetailModal(pid); showToast("ขอบคุณสำหรับรีวิวครับ!");
+      saveState(); openProductDetailModal(pid); syncCustomerAction("review", state.reviews[0]); showToast("ขอบคุณสำหรับรีวิวครับ!");
     }
 
     function pushNotif(userId, message) {
@@ -3684,7 +3712,7 @@
       user.balance += reward;
       pushNotif(user.id, `เช็คอินรายวันสำเร็จ รับเครดิตฟรี +฿${reward}`);
       saveState(); renderApp();
-      showToast(`เช็คอินสำเร็จ! รับ +฿${reward}`);
+      syncCustomerAction("balance_sync", { balance: user.balance }); showToast(`เช็คอินสำเร็จ! รับ +฿${reward}`);
     }
 
     function changeOwnPassword() {
@@ -3739,7 +3767,7 @@
       if (!user || !sub || !msg) return;
       if (!state.tickets) state.tickets = [];
       state.tickets.unshift({ id: "TK-" + Date.now().toString().slice(-5), userId: user.id, username: user.username, subject: sub, message: msg, status: "รอตรวจสอบ", reply: "", at: nowFormatted() });
-      saveState(); closeModal(); renderApp(); showToast("ส่งตั๋วแจ้งปัญหาแล้ว!");
+      saveState(); closeModal(); renderApp(); syncCustomerAction("ticket", state.tickets[0]); showToast("ส่งตั๋วแจ้งปัญหาแล้ว!");
     }
 
     function renderAdminTickets() {
