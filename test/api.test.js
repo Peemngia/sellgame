@@ -195,3 +195,39 @@ test("static: index served, path traversal blocked, CSP present", async () => {
   assert.notEqual(t.status, 200);
   assert.equal((await fetch(base + "/js/../../lib/auth.js")).status === 200, false);
 });
+
+test("auto-match top-up: unique satang QR + bank SMS webhook", async () => {
+  // not enabled until a webhook key exists
+  await call("PUT", "/api/admin/settings", { site: { bank: { promptpayId: "0812345678", accountName: "Test" } } }, adminTok);
+  assert.equal((await call("POST", "/api/topup/auto", { amount: 100 }, aliceTok)).status, 400);
+  const k = (await call("POST", "/api/admin/bank-hook/regenerate", {}, adminTok)).data.key;
+  assert.ok(k.length >= 20);
+  assert.equal((await call("GET", "/api/topup/info", null, aliceTok)).data.auto, true);
+
+  const a = (await call("POST", "/api/topup/auto", { amount: 100 }, aliceTok)).data;
+  const carolTok = (await reg("carol_auto")).token;
+  const b = (await call("POST", "/api/topup/auto", { amount: 100 }, carolTok)).data;
+  assert.ok(a.amount > 100 && a.amount < 101 && b.amount > 100 && b.amount < 101);
+  assert.notEqual(a.amount, b.amount);                                  // never the same satang while both are open
+  assert.equal((await call("POST", "/api/topup/auto", { amount: 100 }, aliceTok)).data.code, a.code); // reuse open QR
+
+  const hook = (text, key = k, as = "json") => as === "json"
+    ? call("POST", "/api/webhook/bank?key=" + key, { text })
+    : fetch(base + "/api/webhook/bank", { method: "POST", headers: { "x-webhook-key": key, "Content-Type": "text/plain" }, body: text }).then(async (r) => ({ status: r.status, data: await r.json() }));
+  const before = (await call("GET", "/api/me", null, aliceTok)).data.user.balance;
+
+  assert.equal((await hook("เงินเข้า 100.00 บาท", "wrong")).status, 401);                // bad key
+  assert.equal((await hook(`โอนเงินออก ${a.amount.toFixed(2)} บาท คงเหลือ 5,000.00`)).data.status, "ignored"); // outgoing ignored
+  assert.equal((await hook("K PLUS เงินเข้า 999.99 บาท คงเหลือ 5,000.00")).data.status, "unmatched");        // nobody asked for it
+  assert.equal((await call("GET", "/api/topup/auto/" + a.code, null, aliceTok)).data.status, "pending");
+
+  const text = `บัญชี xxx-x-x1234-x เงินเข้า ${a.amount.toFixed(2)} บาท คงเหลือ 12,345.67 บาท 06/12 16:40`;
+  assert.equal((await hook(text, k, "plain")).data.status, "matched");                      // plain-text body also works
+  assert.equal((await hook(text)).data.status, "duplicate");                                  // SMS retry must not credit twice
+  const after = (await call("GET", "/api/me", null, aliceTok)).data.user.balance;
+  assert.equal(Math.round((after - before) * 100), Math.round(a.amount * 100));
+  assert.equal((await call("GET", "/api/topup/auto/" + a.code, null, aliceTok)).data.status, "approved");
+  assert.equal((await call("GET", "/api/topup/auto/" + b.code, null, aliceTok)).status, 404);    // other users' intents are private
+  const ev = (await call("GET", "/api/admin/bank-events", null, adminTok)).data.events;
+  assert.ok(ev.some((e) => e.status === "matched" && e.topup_code === a.code));
+});

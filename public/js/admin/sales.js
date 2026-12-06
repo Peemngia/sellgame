@@ -37,11 +37,18 @@ async function refund(oid, itemIds, label) {
 }
 
 // ---------- topups ----------
+async function loadBank() {
+  const ev = (await api.get("/admin/bank-events")).events;
+  mount($("#aview"), html`${head("เติมเงิน", "ข้อความเงินเข้าที่โทรศัพท์ส่งมา (เติมอัตโนมัติ)")}${tabs([["pending", "รอตรวจ"], ["approved", "อนุมัติแล้ว"], ["rejected", "ปฏิเสธ"], ["", "ทั้งหมด"], ["bank", "รายการจากธนาคาร"]], tpF, "t-tab")}
+    <div class="card">${table([{ h: "เวลา", f: (e) => dt(e.created_at) }, { h: "ข้อความ", f: (e) => html`<span class="small">${e.text}</span>` }, { h: "ยอด", cls: "num", f: (e) => e.amount ? money(e.amount) : "-" },
+      { h: "ผล", f: (e) => html`<span class="badge ${{ matched: "success", unmatched: "danger", duplicate: "warn", ignored: "" }[e.status]}">${{ matched: "เติมให้แล้ว", unmatched: "จับคู่ไม่ได้", duplicate: "ซ้ำ", ignored: "ข้าม" }[e.status]}</span><div class="xs muted">${e.topup_code || e.note || ""}</div>` }], ev, { empty: "ยังไม่มีข้อความจากธนาคาร" })}</div>`);
+}
 async function loadTopups() {
+  if (tpF === "bank") return loadBank();
   topups = (await api.get("/admin/topups?status=" + tpF)).topups;
   const pend = tpF === "pending";
   mount($("#aview"), html`${head("เติมเงิน", "ตรวจสลิปและอนุมัติยอด", html`${state.user.role === "admin" && pend && topups.length ? html`<button class="btn" data-act="t-bulk">${icon("bolt", 14)} อนุมัติรายการเสี่ยงต่ำทั้งหมด</button>` : ""}<button class="btn" data-act="export" data-what="topups">${icon("download", 14)} CSV</button>`)}
-    ${tabs([["pending", "รอตรวจ"], ["approved", "อนุมัติแล้ว"], ["rejected", "ปฏิเสธ"], ["", "ทั้งหมด"]], tpF, "t-tab")}
+    ${tabs([["pending", "รอตรวจ"], ["approved", "อนุมัติแล้ว"], ["rejected", "ปฏิเสธ"], ["", "ทั้งหมด"], ["bank", "รายการจากธนาคาร"]], tpF, "t-tab")}
     <div class="card">${table([
       { h: "รายการ", f: (t) => html`<b>${t.code}</b><div class="xs muted">${dt(t.createdAt)}</div>` }, { h: "ลูกค้า", f: (t) => t.username },
       { h: "ช่องทาง", f: (t) => html`<span class="badge">${t.channel}</span>` }, { h: "จำนวน", cls: "num", f: (t) => money(t.amount) },

@@ -145,6 +145,7 @@ function ensureAdmin() {
 
 // ---------- daily summary + housekeeping ----------
 function scheduleJobs() {
+  setInterval(() => { try { require("./lib/services").expireAutoTopups(); } catch {} }, 10 * 60e3).unref();
   let lastSummary = new Date().toISOString().slice(0, 10);
   setInterval(() => {
     const d = new Date().toISOString().slice(0, 10);
@@ -157,6 +158,7 @@ function scheduleJobs() {
       require("./lib/events").alertAdmin("dailySummary", "📊 สรุปยอดเมื่อวาน", [`ออเดอร์ ${y.n} รายการ ยอดขาย ฿${y.s}`, `เติมเงิน ฿${t.s}`, `รอตรวจสอบเติมเงิน ${pending} รายการ`]);
     } catch (e) { console.error("daily summary failed", e.message); }
     q.run("DELETE FROM security_logs WHERE created_at < datetime('now','-90 days')");
+    q.run("DELETE FROM bank_events WHERE created_at < datetime('now','-90 days')");
     q.run("DELETE FROM webhook_logs WHERE created_at < datetime('now','-30 days')");
     q.run("DELETE FROM notifications WHERE read=1 AND created_at < datetime('now','-60 days')");
   }, 60e3).unref();

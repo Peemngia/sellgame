@@ -7,7 +7,7 @@ const S = require("../lib/services");
 const ev = require("../lib/events");
 const pay = require("../lib/payments");
 const { saveImage } = require("../lib/uploads");
-const { bad, notFound, forbidden, rateLimit, int, num, str, round2, randCode } = require("../lib/util");
+const { bad, notFound, forbidden, unauthorized, rateLimit, int, num, str, round2, randCode } = require("../lib/util");
 
 // ---------- helpers ----------
 function publicSite() {
@@ -363,6 +363,8 @@ api.get("/api/topup/info", { auth: "user" }, () => {
     bank: s.bank.accountNumber ? { bankName: s.bank.bankName, accountNumber: s.bank.accountNumber, accountName: s.bank.accountName } : null,
     truemoney: s.truemoney.enabled && s.truemoney.phone ? { phone: s.truemoney.phone } : null,
     slipAuto: pay.slipConfigured(),
+    auto: !!(s.bank.promptpayEnabled && s.bank.promptpayId && s.bank.autoMatch && getSecrets().bankWebhookKey),
+    autoMinutes: S.autoMinutes(),
   };
 });
 
@@ -373,6 +375,32 @@ function checkAmount(amount) {
   if (amount > s.max) throw bad(`สูงสุดต่อครั้ง ฿${s.max}`);
   return amount;
 }
+
+api.post("/api/topup/auto", { auth: "user" }, ({ user, body }) => {
+  rateLimit("topup-auto:" + user.id, 10, 600e3);
+  const s = getSite();
+  if (!(s.bank.promptpayEnabled && s.bank.promptpayId && s.bank.autoMatch && getSecrets().bankWebhookKey)) throw bad("ระบบเติมเงินอัตโนมัติยังไม่เปิดใช้งาน");
+  const base = Math.floor(checkAmount(body.amount));
+  const t = S.createAutoTopup(user.id, base);
+  return { code: t.code, amount: t.amount, status: t.status, expiresAt: S.autoExpiresAt(t) };
+});
+api.get("/api/topup/auto/:code", { auth: "user" }, ({ user, params }) => {
+  const t = q.get("SELECT * FROM topups WHERE code=? AND user_id=? AND channel='promptpay_auto'", params.code, user.id);
+  if (!t) throw notFound();
+  return { status: t.status, amount: t.amount, expiresAt: S.autoExpiresAt(t) };
+});
+// Bank-notification webhook: your phone (SMS forwarder app) posts the "money received" text here.
+api.post("/api/webhook/bank", { lenient: true, limit: 20 * 1024 }, ({ body, query, req, ip }) => {
+  rateLimit("bankhook:" + ip, 120, 60e3);
+  const key = getSecrets().bankWebhookKey;
+  const given = String(req.headers["x-webhook-key"] || query.key || body.key || "");
+  const a = Buffer.from(given), b = Buffer.from(key || "");
+  if (!key || a.length !== b.length || !require("crypto").timingSafeEqual(a, b)) { rateLimit("bankhook-bad:" + ip, 10, 600e3); throw unauthorized("invalid key"); }
+  const text = body.text ?? body.message ?? body.body ?? body.sms ?? body.content ?? "";
+  if (!String(text).trim()) throw bad("ไม่พบข้อความ (ส่งฟิลด์ text หรือ message)");
+  const r = S.handleBankEvent(text);
+  return { ok: true, status: r.status };
+});
 
 api.post("/api/topup/slip", { auth: "user", limit: 9 * 1024 * 1024 }, async ({ user, body }) => {
   rateLimit("slip:" + user.id, 6, 600e3);

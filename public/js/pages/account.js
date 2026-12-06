@@ -34,17 +34,18 @@ route("/wallet", need(async () => {
 }));
 
 // ================= topup =================
-let tp = { tab: "promptpay", amount: 100, slip: null, info: null, qr: "" };
+let tp = { tab: "promptpay", amount: 100, slip: null, info: null, qr: "", auto: null, autoAmt: 100 };
 route("/topup", need(async () => {
   loading(); tp.info = await api.get("/topup/info");
-  tp.tab = tp.info.promptpay ? "promptpay" : tp.info.truemoney ? "truemoney" : "gift"; tp.slip = null; tp.qr = ""; drawTopup();
+  tp.tab = tp.info.promptpay ? "promptpay" : tp.info.truemoney ? "truemoney" : "gift"; tp.slip = null; tp.qr = ""; tp.auto = null; stopAuto(); drawTopup();
 }));
 function drawTopup() {
   const i = tp.info;
   const tabs = [i.promptpay && ["promptpay", "PromptPay / โอนเงิน", "qr"], i.truemoney && ["truemoney", "TrueMoney อั่งเปา", "gift"], ["gift", "กิ๊ฟโค้ด", "ticket"]].filter(Boolean);
   page(html`${icon("wallet", 26)} เติมเงิน`, html`<div class="grid" style="grid-template-columns:1.4fr 1fr;align-items:start" id="tp-grid">
     <div class="card"><div class="tabs mb">${tabs.map(([k, n, ic]) => html`<button class="tab ${tp.tab === k ? "on" : ""}" data-act="tp-tab" data-k="${k}">${icon(ic, 16)} ${n}</button>`)}</div>
-      ${tp.tab === "promptpay" ? html`<div class="stack">
+      ${tp.tab === "promptpay" && i.auto ? autoBlock() : ""}
+      ${tp.tab === "promptpay" ? html`<div class="stack" ${raw(i.auto ? 'hidden id="tp-manual"' : "")}>
         <div><span class="hint">เลือกจำนวนเงิน (ขั้นต่ำ ${baht(i.min)} สูงสุด ${baht(i.max)})</span><div class="chips mt-s">${[50, 100, 200, 300, 500, 1000].map((a) => html`<button class="chip ${tp.amount == a ? "on" : ""}" data-act="tp-amt" data-a="${a}">${baht(a)}</button>`)}</div></div>
         <label class="field"><span>หรือกรอกจำนวนเอง</span><input type="number" min="${i.min}" max="${i.max}" step="0.01" id="tp-amount" data-input="tp-amount" value="${tp.amount}"></label>
         <div class="center-t"><div class="qrbox" id="tp-qr"></div><div class="small muted mt-s">สแกนด้วยแอปธนาคาร · ยอด <b id="tp-amt-label"></b> · ผู้รับ ${i.promptpay.name || ""}</div></div>
@@ -68,6 +69,50 @@ function drawTopup() {
   if (tp.tab === "promptpay") drawQR();
   setupDrop();
 }
+
+// ---- auto top-up (unique satang QR; credited automatically when the bank notification arrives) ----
+function autoBlock() {
+  const i = tp.info, a = tp.auto;
+  if (a && a.status === "approved") return html`<div class="card accent center-t stack"><div style="font-size:2.4rem">✅</div><b>เติมเงินสำเร็จ ${baht(a.amount)}</b><button class="btn" data-act="tp-auto-new">เติมอีกครั้ง</button></div>`;
+  if (a && a.status === "pending") return html`<div class="stack center-t"><div class="qrbox" id="tp-auto-qr">${raw(qrSvg(promptPayPayload(i.promptpay.id, a.amount), { size: 230 }))}</div>
+      <div>โอนให้ตรง <b style="font-size:1.5rem" class="mono">${baht(a.amount)}</b> <button class="icon-btn" data-act="copy" data-text="${a.amount.toFixed(2)}">${icon("copy", 15)}</button></div>
+      <div class="hint">⚠️ ต้องโอน<b>ยอดนี้เป๊ะ รวมสตางค์</b> ระบบจึงจะรู้ว่าเป็นของคุณ · ผู้รับ ${i.promptpay.name || ""}</div>
+      <div class="small"><span class="spinner" style="width:14px;height:14px"></span> กำลังรอรับยอดโอน… หมดเวลาใน <b id="tp-auto-left"></b></div>
+      <button class="btn sm" data-act="tp-auto-new">ยกเลิก / เปลี่ยนยอด</button></div>`;
+  return html`<div class="stack"><div class="row gap-s wrap"><span class="badge success">เติมอัตโนมัติ ไม่ต้องส่งสลิป</span></div>
+      <div><span class="hint">เลือกจำนวนเงิน (บาท เต็มจำนวน ขั้นต่ำ ${baht(i.min)} สูงสุด ${baht(i.max)})</span><div class="chips mt-s">${[50, 100, 200, 300, 500, 1000].map((x) => html`<button class="chip ${tp.autoAmt == x ? "on" : ""}" data-act="tp-auto-amt" data-a="${x}">${baht(x)}</button>`)}</div></div>
+      <label class="field"><span>หรือกรอกเอง</span><input type="number" min="${i.min}" max="${i.max}" step="1" id="tp-auto-amount" data-input="tp-auto-amount" value="${tp.autoAmt}"></label>
+      <button class="btn primary lg" data-act="tp-auto-go">สร้าง QR เติมเงิน</button>
+      <details><summary class="small muted" style="cursor:pointer">โอนไม่ได้/ต้องการส่งสลิปแทน</summary><div class="mt-s"><button class="btn sm" data-act="tp-manual-show">แสดงช่องส่งสลิป</button></div></details></div>`;
+}
+let autoTimer = null;
+function stopAuto() { clearInterval(autoTimer); autoTimer = null; }
+function startAutoPoll() {
+  stopAuto();
+  autoTimer = setInterval(async () => {
+    if (!document.getElementById("tp-auto-left")) return stopAuto();
+    const a = tp.auto; if (!a) return stopAuto();
+    const left = Math.max(0, Math.floor((new Date(a.expiresAt) - Date.now()) / 1000));
+    $("#tp-auto-left").textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+    if (left <= 0) { tp.auto = null; stopAuto(); toast("QR หมดเวลาแล้ว กรุณาสร้างใหม่", "info"); return drawTopup(); }
+    if (Date.now() - (a.lastPoll || 0) < 3500) return; a.lastPoll = Date.now();
+    try {
+      const r = await api.get("/topup/auto/" + a.code);
+      if (r.status === "approved") { a.status = "approved"; stopAuto(); await refreshMe(); toast(`เติมเงิน ${baht(a.amount)} สำเร็จ`, "success", 5000); drawTopup(); }
+      else if (r.status !== "pending") { tp.auto = null; stopAuto(); drawTopup(); }
+    } catch {}
+  }, 1000);
+}
+onMany({
+  "tp-auto-amt": (el) => { tp.autoAmt = Number(el.dataset.a); $("#tp-auto-amount").value = tp.autoAmt; document.querySelectorAll("[data-act=tp-auto-amt]").forEach((c) => c.classList.toggle("on", c === el)); },
+  "tp-auto-amount": (el) => { tp.autoAmt = el.value; document.querySelectorAll("[data-act=tp-auto-amt]").forEach((c) => c.classList.remove("on")); },
+  "tp-auto-go": async (el) => {
+    el.disabled = true;
+    try { const r = await api.post("/topup/auto", { amount: Number(tp.autoAmt) }); tp.auto = { ...r, status: "pending" }; drawTopup(); startAutoPoll(); } finally { el.disabled = false; }
+  },
+  "tp-auto-new": () => { tp.auto = null; stopAuto(); drawTopup(); },
+  "tp-manual-show": () => { const m = $("#tp-manual"); if (m) { m.hidden = false; m.scrollIntoView({ behavior: "smooth" }); } },
+});
 function drawQR() {
   const a = Number(tp.amount);
   const box = $("#tp-qr"); if (!box) return;

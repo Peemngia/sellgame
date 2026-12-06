@@ -43,9 +43,13 @@ async function drawSettings() {
       ${T("แสดงแถบประกาศ", "showAnnouncement")}${T("โหมดปิดปรับปรุงร้าน", "maintenanceMode", "ลูกค้าจะเข้าไม่ได้ (แอดมินเข้าได้)")}${I("ข้อความตอนปิดปรับปรุง", "maintenanceMessage")}
       <h4 class="mt">ช่องทางติดต่อ</h4><div class="grid g2">${["discord", "facebook", "instagram", "line", "telegram", "email"].map((c) => I(c, "contacts." + c))}</div>`,
     pay: () => html`<h4>บัญชีธนาคาร / พร้อมเพย์</h4><div class="grid g2">${I("ธนาคาร", "bank.bankName")}${I("เลขบัญชี", "bank.accountNumber")}${I("ชื่อบัญชี", "bank.accountName")}${I("เลขพร้อมเพย์ (เบอร์/บัตร ปชช.)", "bank.promptpayId")}</div>${T("เปิดพร้อมเพย์ QR", "bank.promptpayEnabled")}${T("เปิดรับสลิปโอนเงิน", "bank.slipEnabled")}
+      <h4 class="mt">⚡ เติมเงินอัตโนมัติ (ไม่ต้องใช้ SlipOK / ฟรี)</h4>
+      <p class="hint">ลูกค้าได้ QR ที่ยอดมีเศษสตางค์ไม่ซ้ำ → โทรศัพท์ของคุณส่ง SMS/แจ้งเตือน "เงินเข้า" จากธนาคารมาที่เว็บ → ระบบจับคู่ยอดและเติมเครดิตให้ทันที</p>
+      ${T("เปิดเติมเงินอัตโนมัติ", "bank.autoMatch", "ต้องตั้งเลขพร้อมเพย์ และสร้างคีย์ด้านล่างก่อน")}${I("QR หมดอายุภายใน (นาที)", "bank.autoMinutes", { type: "number", min: 5, max: 240 })}
+      <div id="bankhook" class="card flat stack-s"><span class="spinner"></span></div>
       <h4 class="mt">TrueMoney อั่งเปา</h4><div class="grid g2">${I("เบอร์รับอั่งเปา", "truemoney.phone")}</div>${T("เปิดรับ TrueMoney", "truemoney.enabled")}
       <h4 class="mt">ตรวจสลิปอัตโนมัติ (SlipOK)</h4><div class="grid g2">${SEC("SlipOK API URL", "slipokUrl")}${SEC("SlipOK API Key", "slipokKey", { type: "password" })}${SEC("TrueMoney API URL (ถ้ามี)", "truemoneyApiUrl")}</div><p class="hint">ไม่ตั้งค่า = สลิปเข้าคิวให้แอดมินตรวจเอง</p>
-      <h4 class="mt">ขีดจำกัดและค่าธรรมเนียม</h4><div class="grid g2">${I("เติมขั้นต่ำ", "topup.min", { type: "number" })}${I("เติมสูงสุด", "topup.max", { type: "number" })}${I("ค่าธรรมเนียมซื้อ (%)", "fee.percent", { type: "number", step: "0.1" })}</div>${T("เปิดค่าธรรมเนียม", "fee.enabled")}${T("เติมเงินด้วยเศษสตางค์ไม่ซ้ำ", "topup.uniqueSatang", "ช่วยจับคู่ยอดโอน")}`,
+      <h4 class="mt">ขีดจำกัดและค่าธรรมเนียม</h4><div class="grid g2">${I("เติมขั้นต่ำ", "topup.min", { type: "number" })}${I("เติมสูงสุด", "topup.max", { type: "number" })}${I("ค่าธรรมเนียมซื้อ (%)", "fee.percent", { type: "number", step: "0.1" })}</div>${T("เปิดค่าธรรมเนียม", "fee.enabled")}`,
     notify: () => html`<h4>Discord</h4>${SEC("Discord Webhook URL", "discordWebhook")}<h4 class="mt">Telegram</h4><div class="grid g2">${SEC("Bot Token", "telegramBotToken")}${SEC("Chat ID", "telegramChatId")}</div>
       <h4 class="mt">แจ้งเตือนเมื่อ</h4>${[["purchase", "มีคำสั่งซื้อ"], ["topup", "มีรายการเติมเงิน"], ["lowStock", "สต็อกใกล้หมด"], ["ticket", "มีตั๋วใหม่"], ["newUser", "มีสมาชิกใหม่"], ["dailySummary", "สรุปยอดประจำวัน"]].map(([k, t]) => T(t, "notify." + k))}
       <div class="row gap mt"><button type="button" class="btn" data-act="s-notify">${icon("bell", 14)} ส่งข้อความทดสอบ</button><button type="button" class="btn" data-act="s-wlogs">ดูประวัติการส่ง</button></div>`,
@@ -56,6 +60,22 @@ async function drawSettings() {
   };
   mount($("#aview"), html`${head("ตั้งค่าร้าน")}${tabs([["store", "ร้านค้า"], ["pay", "การชำระเงิน"], ["notify", "แจ้งเตือน"], ["feat", "ฟีเจอร์/ระดับสมาชิก"], ["terms", "ข้อกำหนด"]], stab, "s-tab")}
     <form class="card stack" data-submit="s-save" id="sform">${pages[stab]()}<div><button class="btn primary">${icon("check", 16)} บันทึกการตั้งค่า</button></div></form>`);
+  if (stab === "pay") drawHook(await api.get("/admin/bank-hook"));
+}
+function drawHook(h) {
+  const box = $("#bankhook"); if (!box) return;
+  const url = `${location.origin}${h.path}`;
+  box.innerHTML = h.hasKey ? html`<b>ตั้งค่าแอปส่งต่อ SMS ในมือถือ</b>
+    <div class="small">URL (POST): <code style="word-break:break-all">${url}</code> <button type="button" class="btn sm" data-act="copy" data-text="${url}">คัดลอก</button></div>
+    <div class="small">คีย์ (Header <code>x-webhook-key</code> หรือ <code>?key=</code>): <code style="word-break:break-all">${h.key}</code> <button type="button" class="btn sm" data-act="copy" data-text="${h.key}">คัดลอก</button></div>
+    <details class="small"><summary style="cursor:pointer">วิธีตั้งค่า (Android)</summary><ol style="padding-left:18px;margin:6px 0">
+      <li>เปิดการแจ้งเตือน SMS/แอปธนาคาร (เช่น K PLUS, SCB Easy) ของบัญชีที่รับเงิน</li>
+      <li>ติดตั้งแอปส่งต่อ SMS ที่ส่ง HTTP POST ได้ เช่น <i>SMS Forwarder</i>, <i>MacroDroid</i>, <i>Tasker</i></li>
+      <li>ตั้งกฎ: เมื่อได้รับ SMS จากธนาคาร → ส่ง POST ไปที่ URL ด้านบน เนื้อหา <code>{"text":"[ข้อความ SMS]"}</code> หรือส่งเป็นข้อความล้วนก็ได้ พร้อมใส่คีย์</li>
+      <li>ลองโอนยอดเล็กๆ (เช่น 10 บาท) เข้าบัญชีตัวเองด้วย QR ในหน้าเติมเงิน เพื่อทดสอบ</li></ol>
+      <p class="hint">ระบบรับเฉพาะข้อความ "เงินเข้า" และข้ามข้อความโอนออก/ยอดคงเหลือ · ข้อความซ้ำใน 2 นาทีจะไม่เติมซ้ำ · ยอดที่จับคู่ไม่ได้จะขึ้นในหน้า "เติมเงิน → รายการจากธนาคาร"</p></details>
+    <button type="button" class="btn sm" data-act="bh-regen">สร้างคีย์ใหม่ (คีย์เดิมจะใช้ไม่ได้)</button>`.s
+    : html`<p class="small">ยังไม่มีคีย์ — สร้างคีย์เพื่อเปิดใช้เติมเงินอัตโนมัติ</p><button type="button" class="btn primary sm" data-act="bh-regen">สร้างคีย์</button>`.s;
 }
 function collect(f) {
   const site = {}, secrets = {};
@@ -96,6 +116,7 @@ onMany({
     const c = collect(f); const r = await api.put("/admin/settings", c); S = r; toast("บันทึกแล้ว", "success");
     state.boot.site = { ...state.boot.site, ...r.site }; document.documentElement.style.setProperty("--accent", r.site.accentColor); drawSettings();
   },
+  "bh-regen": async () => { const h = await api.post("/admin/bank-hook/regenerate", {}); drawHook(h); toast("สร้างคีย์ใหม่แล้ว — อย่าลืมแก้ในแอปส่งต่อ SMS", "success", 5000); },
   "s-notify": async () => { await api.put("/admin/settings", collect($("#sform"))); const r = await api.post("/admin/notify-test", {}); toast(r.ok ? "ส่งสำเร็จ ✓" : "ส่งไม่สำเร็จ: " + (r.last?.detail || "ยังไม่ได้ตั้งค่า"), r.ok ? "success" : "error", 6000); },
   "s-wlogs": async () => { const r = await api.get("/admin/webhook-logs"); (await import("../lib.js")).modal(html`${table([{ h: "เวลา", f: (l) => ago(l.created_at) }, { h: "ช่องทาง", f: (l) => l.target }, { h: "ผล", f: (l) => l.ok ? "✓" : "✗" }, { h: "รายละเอียด", f: (l) => l.detail }], r.logs)}`, { title: "ประวัติการแจ้งเตือน", size: "lg" }); },
   "l-tab": (el) => { ltab = el.dataset.k; drawLogs(); },

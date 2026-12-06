@@ -254,6 +254,22 @@ api.post("/api/admin/topups/bulk-approve", admin, (ctx) => {
   return { approved: ok };
 });
 
+
+// ---------- bank auto-match (own slip-less verification) ----------
+api.get("/api/admin/bank-hook", admin, () => {
+  const key = getSecrets().bankWebhookKey || "";
+  return { key, hasKey: !!key, path: "/api/webhook/bank" };
+});
+api.post("/api/admin/bank-hook/regenerate", admin, (ctx) => {
+  const key = require("crypto").randomBytes(18).toString("base64url");
+  saveSecrets({ bankWebhookKey: key });
+  log(ctx, "bankhook.regenerate");
+  return { key, hasKey: true, path: "/api/webhook/bank" };
+});
+api.get("/api/admin/bank-events", staff, () => ({
+  events: q.all("SELECT e.id,e.text,e.amount,e.status,e.note,e.created_at,t.code topup_code FROM bank_events e LEFT JOIN topups t ON t.id=e.topup_id ORDER BY e.id DESC LIMIT 100"),
+}));
+
 // ---------- users ----------
 const adminUser = (u) => ({ id: u.id, username: u.username, email: u.email, role: u.role, balance: u.balance, points: u.points, totalSpent: u.total_spent, banned: !!u.banned, note: u.note, tier: S.tierFor(u.total_spent).name, totp: !!u.totp_enabled, lastLoginAt: u.last_login_at, lastIp: u.last_ip, createdAt: u.created_at });
 api.get("/api/admin/users", staff, ({ query }) => {
