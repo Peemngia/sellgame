@@ -16,7 +16,14 @@ route("/", async () => {
   const b = state.boot, site = b.site;
   document.title = site.storeName + " — " + site.tagline;
   mount($("#view"), html`<div class="container">
-    <section class="hero" aria-roledescription="carousel">
+    <section class="brand-hero">
+      <div class="bh-text"><span class="bh-tag">NO.1 GAME CODE SHOP</span><h1 class="bh-cn">${site.storeName}</h1>
+        <p class="bh-sub">${site.tagline}</p>
+        <div class="bh-chips"><span>${icon("bolt", 14)} ส่งรหัสทันที</span><span>${icon("shield", 14)} รับประกันทุกรหัส</span><span>${icon("wallet", 14)} เติมเงินอัตโนมัติ</span></div>
+        <div class="row gap wrap"><a class="btn accent lg" href="/shop">${icon("store", 18)} เลือกซื้อเลย</a><a class="btn lg" href="/topup" style="background:rgba(255,255,255,.1);color:#fff;border-color:rgba(255,255,255,.25)">${icon("wallet", 18)} เติมเงิน</a></div>
+        <div class="bh-stats"><div><b>${num(b.stats.sold)}+</b><span>รหัสที่ส่งมอบแล้ว</span></div><div><b>${num(b.stats.members)}+</b><span>สมาชิก</span></div><div><b>24/7</b><span>ทำงานอัตโนมัติ</span></div></div></div>
+      <div class="bh-art"><img src="/assets/hero-ink.svg" alt="${site.storeName}"></div></section>
+    <section class="hero mt" aria-roledescription="carousel">
       ${b.banners.map((x, i) => html`<div class="hero-slide ${i === 0 ? "on" : ""}" style="background-image:url('${x.image}')"><div><h1>${x.title}</h1><p>${x.subtitle}</p><a class="btn accent lg" href="${x.link || "/shop"}">เลือกซื้อเลย ${icon("arrow", 16)}</a></div></div>`)}
       ${b.banners.length > 1 ? html`<div class="hero-dots">${b.banners.map((_, i) => html`<button class="${i === 0 ? "on" : ""}" data-act="hero-go" data-i="${i}" aria-label="สไลด์ ${i + 1}"></button>`)}</div>` : ""}
     </section>

@@ -103,6 +103,15 @@ api.get("/api/products/:id", { optionalAuth: true }, ({ params, user }) => {
   return { product: S.publicProduct(p), reviews, related, me, category: catRow(q.get("SELECT * FROM categories WHERE id=?", p.category_id) || { id: 0, name: "-", description: "", image: "", featured: 0 }) };
 });
 
+api.get("/api/leaderboard", () => {
+  const mask = (n) => (n.length <= 2 ? n[0] + "*" : n.slice(0, 2) + "*".repeat(Math.min(5, n.length - 2)));
+  const buyers = q.all(`SELECT u.username, SUM(o.total) spent, COUNT(*) orders FROM orders o JOIN users u ON u.id=o.user_id
+      WHERE o.status<>'refunded' AND o.created_at >= datetime('now','-30 days') GROUP BY u.id ORDER BY spent DESC LIMIT 10`)
+    .map((r, i) => ({ rank: i + 1, name: mask(r.username), spent: Math.round(r.spent), orders: r.orders }));
+  const products = q.all(`SELECT oi.product_id id, oi.product_name name, COUNT(*) sold FROM order_items oi JOIN orders o ON o.id=oi.order_id
+      WHERE o.status<>'refunded' AND oi.refunded=0 AND o.created_at >= datetime('now','-30 days') GROUP BY oi.product_id ORDER BY sold DESC LIMIT 10`);
+  return { buyers, products };
+});
 api.get("/api/recent-sales", () =>
   q.all(`SELECT u.username, oi.product_name, o.created_at FROM orders o JOIN users u ON u.id=o.user_id JOIN order_items oi ON oi.order_id=o.id
          WHERE o.status<>'refunded' ORDER BY o.id DESC LIMIT 12`).map((r) => ({ user: r.username.slice(0, 2) + "***", product: r.product_name, at: r.created_at }))
@@ -354,6 +363,48 @@ api.post("/api/tickets/:code/close", { auth: "user" }, ({ user, params }) => {
   return { ok: true };
 });
 
+
+// ---------- one-tap top-up review from Discord/Telegram (signed 24h link; no login) ----------
+const hesc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const reviewToken = (t) => { const p = A.verifyJWT(t); if (!p || p.k !== "tpa") throw bad("ลิงก์หมดอายุหรือไม่ถูกต้อง"); return p; };
+function htmlPage(res, status, body) {
+  res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
+  res.end(`<!doctype html><html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>ตรวจรายการเติมเงิน</title>
+<style>body{font-family:system-ui,sans-serif;background:#f4f5f7;margin:0;padding:16px;color:#111}main{max-width:460px;margin:20px auto;background:#fff;border-radius:16px;padding:20px;box-shadow:0 4px 20px #0001}h1{font-size:1.2rem;margin:0 0 12px}dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0 0 14px}dt{color:#667}img{max-width:100%;border-radius:10px;margin:8px 0}button{width:100%;padding:13px;border:0;border-radius:10px;font-size:1rem;font-weight:600;cursor:pointer;margin-top:8px}.ok{background:#16a34a;color:#fff}.no{background:#dc2626;color:#fff}input{width:100%;box-sizing:border-box;padding:10px;border:1px solid #ccd;border-radius:8px}.msg{padding:12px;border-radius:10px;background:#eef}</style></head><body><main>${body}</main></body></html>`);
+  return { __handled: true };
+}
+api.get("/api/topup-review", ({ query, res, ip }) => {
+  rateLimit("tpr:" + ip, 60, 60e3);
+  let p; try { p = reviewToken(query.t); } catch (e) { return htmlPage(res, 400, `<h1>⚠️ ${hesc(e.message)}</h1><p>เปิดหน้าแอดมิน → เติมเงิน เพื่อตรวจรายการแทน</p>`); }
+  const t = q.get("SELECT t.*, u.username FROM topups t JOIN users u ON u.id=t.user_id WHERE t.id=?", p.id);
+  if (!t) return htmlPage(res, 404, "<h1>ไม่พบรายการ</h1>");
+  const done = t.status !== "pending";
+  return htmlPage(res, 200, `<h1>💳 ตรวจรายการเติมเงิน</h1><dl><dt>รหัส</dt><dd>${hesc(t.code)}</dd><dt>ลูกค้า</dt><dd>${hesc(t.username)}</dd><dt>ยอด</dt><dd><b>฿${hesc(t.amount)}</b></dd><dt>ช่องทาง</dt><dd>${hesc(t.channel)}</dd><dt>ความเสี่ยง</dt><dd>${hesc(t.risk_score)}/100 ${hesc(t.risk_notes)}</dd><dt>สถานะ</dt><dd>${hesc(t.status)}</dd></dl>
+${t.slip_path ? `<img src="/api/topup-review/slip?t=${hesc(query.t)}" alt="สลิป">` : ""}
+${done ? `<div class="msg">รายการนี้ถูกดำเนินการแล้ว (${hesc(t.status)})</div>` : `<p style="color:#667;font-size:.9rem">ตรวจยอดและชื่อผู้โอนในแอปธนาคารให้ตรงก่อนอนุมัติ</p><form method="post" action="/api/topup-review"><input type="hidden" name="t" value="${hesc(query.t)}"><button class="ok" name="action" value="approve">✅ อนุมัติ เติม ฿${hesc(t.amount)}</button><input name="reason" placeholder="เหตุผล (กรณีปฏิเสธ)" style="margin-top:12px"><button class="no" name="action" value="reject">❌ ปฏิเสธ</button></form>`}`);
+});
+api.get("/api/topup-review/slip", ({ query, res, ip }) => {
+  rateLimit("tprs:" + ip, 60, 60e3);
+  const p = reviewToken(query.t);
+  const t = q.get("SELECT slip_path FROM topups WHERE id=?", p.id);
+  const f = t && t.slip_path ? require("path").basename(t.slip_path) : "";
+  const full = f && require("path").join(require("../lib/uploads").SLIPS, f);
+  if (!full || !require("fs").existsSync(full)) throw notFound();
+  const ext = require("path").extname(f).slice(1);
+  res.writeHead(200, { "Content-Type": ext === "jpg" ? "image/jpeg" : "image/" + ext, "Cache-Control": "private, max-age=600", "X-Robots-Tag": "noindex" });
+  res.end(require("fs").readFileSync(full));
+  return { __handled: true };
+});
+api.post("/api/topup-review", { lenient: true, limit: 8 * 1024 }, ({ body, res, ip }) => {
+  rateLimit("tprp:" + ip, 30, 60e3);
+  let p; try { p = reviewToken(body.t); } catch (e) { return htmlPage(res, 400, `<h1>⚠️ ${hesc(e.message)}</h1>`); }
+  try {
+    if (body.action === "approve") { const t = S.approveTopup(p.id, "discord"); audit({ username: "discord-link" }, "topup.approve", t.code, "", "discord", ip); return htmlPage(res, 200, `<h1>✅ อนุมัติแล้ว</h1><div class="msg">เติมเครดิต ฿${hesc(t.amount)} ให้ลูกค้าเรียบร้อย</div>`); }
+    if (body.action === "reject") { const t = S.rejectTopup(p.id, "discord", str(body.reason, 200)); audit({ username: "discord-link" }, "topup.reject", t.code, "", "discord", ip); return htmlPage(res, 200, `<h1>❌ ปฏิเสธแล้ว</h1><div class="msg">แจ้งลูกค้าแล้ว</div>`); }
+  } catch (e) { return htmlPage(res, 400, `<h1>⚠️ ทำรายการไม่ได้</h1><div class="msg">${hesc(e.message)}</div>`); }
+  return htmlPage(res, 400, "<h1>คำสั่งไม่ถูกต้อง</h1>");
+});
+
 // ---------- top-up ----------
 api.get("/api/topup/info", { auth: "user" }, () => {
   const s = getSite();
@@ -409,8 +460,14 @@ api.post("/api/topup/slip", { auth: "user", limit: 9 * 1024 * 1024 }, async ({ u
   const img = saveImage(body.image, { prefix: "slip", priv: true, maxBytes: 6 * 1024 * 1024 });
   const refIn = str(body.ref, 80);
   if (q.get("SELECT 1 x FROM topups WHERE slip_hash=? AND status<>'rejected'", img.hash)) throw bad("สลิปนี้ถูกใช้งานไปแล้ว");
+  if (S.strikes(user.username) >= 2) throw forbidden("บัญชีนี้ถูกจำกัดการเติมเงินด้วยสลิป เนื่องจากส่งสลิปปลอม กรุณาติดต่อแอดมิน");
   const risk = S.topupRisk(user.id, amount, !!refIn);
-  let status = "pending", verifiedBy = null, ref = refIn, final = amount, autoNote = "";
+  const qrIn = str(body.qr, 600);
+  const chk = require("../lib/slipcheck").analyze(img.buf, qrIn);
+  if (chk.score) { risk.score = Math.min(100, risk.score + chk.score); risk.notes = [risk.notes, ...chk.notes].filter(Boolean).join(" · "); }
+  const qrRef = chk.qr.structured ? `txn:${chk.qr.ref}` : qrIn ? "qr:" + A.fingerprint(qrIn).slice(0, 24) : "";          // same real slip re-saved as a new image is still caught
+  if (qrRef && q.get("SELECT 1 x FROM topups WHERE ref=? AND status<>'rejected'", qrRef)) throw bad("สลิปนี้ถูกใช้งานไปแล้ว");
+  let status = "pending", verifiedBy = null, ref = refIn || qrRef, final = amount, autoNote = "";
   try {
     const r = await pay.verifySlipOK(img.buf, amount, str(body.qr, 600));
     if (!r.ok) throw bad("ตรวจสลิปไม่ผ่าน: " + r.reason);
@@ -419,6 +476,7 @@ api.post("/api/topup/slip", { auth: "user", limit: 9 * 1024 * 1024 }, async ({ u
   } catch (e) {
     if (!(e instanceof pay.Unavailable)) throw e;
     autoNote = "รอแอดมินตรวจสอบ";
+    if (S.trustAutoApprove(user.id, amount, risk, chk.qr.crcOk && chk.qr.structured)) { status = "approved"; verifiedBy = "auto:trust"; }
   }
   const t = S.createTopup({ userId: user.id, channel: "promptpay", amount: final, ref, slipPath: img.file, slipHash: img.hash, status, verifiedBy, risk });
   return { ok: true, status: t.status, code: t.code, message: t.status === "approved" ? `เติมเงิน ฿${final} สำเร็จ` : "ส่งสลิปแล้ว รอแอดมินตรวจสอบ (โดยปกติไม่เกิน 10 นาที)" + (autoNote ? "" : "") };

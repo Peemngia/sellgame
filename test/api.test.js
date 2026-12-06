@@ -231,3 +231,23 @@ test("auto-match top-up: unique satang QR + bank SMS webhook", async () => {
   const ev = (await call("GET", "/api/admin/bank-events", null, adminTok)).data.events;
   assert.ok(ev.some((e) => e.status === "matched" && e.topup_code === a.code));
 });
+
+const { crc16 } = require("../lib/slipcheck");
+const mkQr = (ref, bank = "014") => { const inner = "000600000101030" + bank.slice(0) .replace(/^/, "") ; const body = "00" + String(("0006000001" + "0103" + bank + "0225" + ref).length).padStart(2, "0") + "0006000001" + "0103" + bank + "0225" + ref + "5102TH9104"; return body + crc16(body); };
+
+test("trust auto-approve: only returning verified customers, small amounts, daily cap", async () => {
+  const dave = (await reg("dave_trust")).token;
+  const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const slip = (n, qr) => call("POST", "/api/topup/slip", { amount: n, image: png + "", qr }, dave);
+  await call("PUT", "/api/admin/settings", { site: { bank: { slipEnabled: true, trust: { enabled: true, minApproved: 1, maxAmount: 200, dailyCap: 250, maxRisk: 100 } } } }, adminTok);
+  const first = (await slip(100, mkQr("A".repeat(25)))).data;                                  // new customer → must wait for a human
+  assert.equal(first.status, "pending");
+  const id = (await call("GET", "/api/admin/topups?status=pending", null, adminTok)).data.topups.find((t) => t.code === first.code).id;
+  await call("POST", `/api/admin/topups/${id}/approve`, {}, adminTok);           // admin-verified once → now trusted
+  const img2 = png.replace("AAAADUlEQVR42mP8", "AAAADUlEQVR42mP9");              // different bytes so the hash differs
+  const second = (await call("POST", "/api/topup/slip", { amount: 200, image: img2, qr: mkQr("B".repeat(25)) }, dave)).data;
+  assert.equal(second.status, "approved");
+  assert.equal((await call("POST", "/api/topup/slip", { amount: 100, image: png.replace("AAAADUlEQVR42mP8", "AAAADUlEQVR42mP7"), qr: mkQr("B".repeat(25)) }, dave)).status, 400); // same slip QR reused
+  const over = (await call("POST", "/api/topup/slip", { amount: 100, image: png.replace("AAAADUlEQVR42mP8", "AAAADUlEQVR42mP6"), qr: mkQr("C".repeat(25)) }, dave)).data;
+  assert.equal(over.status, "pending");                                          // 200 + 100 > daily cap 250
+});

@@ -2,7 +2,7 @@ import { api, state, store, html, icon, baht, mount, $, $$, on, onMany, toast, f
 import { route, navigate, render, setHooks, current } from "./router.js";
 import { cartCount, updateBadge, openCart } from "./cart.js";
 import { refreshMe, openAuth } from "./auth.js";
-import "./pages/home.js"; import "./pages/shop.js"; import "./pages/account.js"; import "./pages/rewards.js"; import "./pages/info.js";
+import "./pages/home.js"; import "./pages/shop.js"; import "./pages/account.js"; import "./pages/rewards.js"; import "./pages/info.js"; import "./pages/leaderboard.js";
 import { mountAssistant } from "./pages/assistant.js";
 import { stopCountdowns } from "./pages/shop.js";
 
@@ -15,7 +15,7 @@ function applyTheme() {
   st.textContent = `:root{--primary:${s.primaryColor};--accent:${s.accentColor};--accent-soft:color-mix(in srgb,${s.accentColor} 12%,var(--surface))}:root[data-theme=dark]{--primary:#e8ecf4;--accent-soft:color-mix(in srgb,${s.accentColor} 22%,var(--surface))}`;
   const logo = $("link[rel=icon]"); if (logo && s.logoUrl) logo.href = s.logoUrl;
 }
-const NAV = [["/", "หน้าแรก", "home"], ["/shop", "สินค้า", "store"], ["/topup", "เติมเงิน", "wallet"], ["/rewards", "รางวัล", "gift"], ["/faq", "ช่วยเหลือ", "help"]];
+const NAV = [["/", "หน้าแรก", "home"], ["/shop", "สินค้า", "store"], ["/topup", "เติมเงิน", "wallet"], ["/rewards", "รางวัล", "gift"], ["/leaderboard", "อันดับ", "trophy"], ["/faq", "ช่วยเหลือ", "help"]];
 const active = (href) => (href === "/" ? current.path === "/" : current.path.startsWith(href));
 
 function shopShell() {
@@ -23,12 +23,12 @@ function shopShell() {
   mount($("#shell"), html`
     ${s.showAnnouncement && s.announcement ? html`<div class="announce" role="note">${icon("megaphone", 14)} ${s.announcement}</div>` : ""}
     <header class="topbar"><div class="container">
-      <a class="brand" href="/"><img src="${s.logoUrl}" alt="">${s.storeName}</a>
+      <a class="brand" href="/"><img src="${s.logoUrl}" alt=""><b>${s.storeName}</b></a>
       <nav class="navlinks" aria-label="เมนูหลัก">${NAV.map(([h, n]) => html`<a href="${h}" data-nav="${h}">${n}</a>`)}</nav>
       <form class="search-box nav-search" data-submit="nav-search">${icon("search", 16)}<input type="search" name="q" placeholder="ค้นหาสินค้า..." aria-label="ค้นหา"></form>
       <div class="row gap-s" id="hdr-right" style="margin-left:auto"></div></div></header>
     <main id="view"></main>
-    <footer class="footer"><div class="container"><div class="grid g3"><div><div class="brand" style="color:var(--text)"><img src="${s.logoUrl}" alt="">${s.storeName}</div><p class="mt-s">${s.description}</p></div>
+    <footer class="footer"><div class="container"><div class="grid g3"><div><div class="brand" style="color:var(--text)"><img src="${s.logoUrl}" alt=""><b>${s.storeName}</b></div><p class="mt-s">${s.description}</p></div>
       <div class="stack-s"><b style="color:var(--text)">เมนู</b><a href="/shop">สินค้าทั้งหมด</a><a href="/howto">วิธีสั่งซื้อ</a><a href="/faq">คำถามที่พบบ่อย</a><a href="/terms">เงื่อนไขการใช้บริการ</a></div>
       <div class="stack-s"><b style="color:var(--text)">ติดต่อ</b><a href="/contact">ช่องทางติดต่อ</a><a href="/tickets">แจ้งปัญหา / เคลม</a></div></div>
       <p class="mt-l xs">© ${new Date().getFullYear()} ${s.storeName}. สงวนลิขสิทธิ์</p></div></footer>

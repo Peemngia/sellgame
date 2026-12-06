@@ -81,7 +81,7 @@ onMany({
   "o-refund": (el) => refund(+el.dataset.oid, [], "ทั้งออเดอร์"),
   "t-tab": (el) => { tpF = el.dataset.k; loadTopups(); },
   "t-ok": async (el) => { const t = topups.find((x) => x.id === +el.dataset.id); if (!(await confirmBox(`อนุมัติเติมเงิน ${money(t.amount)} ให้ ${t.username}?`))) return; await api.post(`/admin/topups/${t.id}/approve`, {}); toast("อนุมัติแล้ว", "success"); loadTopups(); refreshCounts(); },
-  "t-no": async (el) => { const reason = await promptBox("เหตุผลที่ปฏิเสธ", { okText: "ปฏิเสธ" }); if (reason === null) return; await api.post(`/admin/topups/${el.dataset.id}/reject`, { reason }); toast("ปฏิเสธแล้ว"); loadTopups(); refreshCounts(); },
+  "t-no": async (el) => { const reason = await promptBox("เหตุผลที่ปฏิเสธ", { okText: "ปฏิเสธ" }); if (reason === null) return; const fake = await confirmBox("สลิปนี้เป็นสลิปปลอม/ทุจริตใช่ไหม? ครบ 2 ครั้งใน 90 วัน ระบบจะบล็อกการเติมด้วยสลิปของคนนี้\n\n(กด “ยกเลิก” = ปฏิเสธธรรมดา ไม่นับเป็นสลิปปลอม)", { okText: "ใช่ สลิปปลอม", danger: true }); await api.post(`/admin/topups/${el.dataset.id}/reject`, { reason, fake }); toast(fake ? "ปฏิเสธและบันทึกว่าเป็นสลิปปลอม" : "ปฏิเสธแล้ว"); loadTopups(); refreshCounts(); },
   "t-bulk": async () => { if (!(await confirmBox("อนุมัติทุกรายการที่คะแนนความเสี่ยง ≤ 30 (ไม่รวม TrueMoney)?"))) return; const r = await api.post("/admin/topups/bulk-approve", { maxRisk: 30 }); toast(`อนุมัติ ${r.approved} รายการ`, "success"); loadTopups(); refreshCounts(); },
   "t-slip": async (el) => {
     const r = await api("/admin/slip/" + encodeURIComponent(el.dataset.f), { raw: true }); const url = URL.createObjectURL(await r.blob());

@@ -242,8 +242,18 @@ api.post("/api/admin/topups/:id/approve", staff, (ctx) => {
 });
 api.post("/api/admin/topups/:id/reject", staff, (ctx) => {
   const t = S.rejectTopup(int(ctx.params.id), ctx.user.username, str(ctx.body.reason, 200));
-  log(ctx, "topup.reject", t.code, { reason: ctx.body.reason });
+  log(ctx, "topup.reject", t.code, { reason: ctx.body.reason, fake: !!ctx.body.fake });
+  if (ctx.body.fake) {
+    const u = q.get("SELECT username FROM users WHERE id=?", t.user_id);
+    q.run("INSERT INTO security_logs(username,event,ip) VALUES(?,?,?)", u.username, "fake_slip", ctx.ip || "");
+    const n = S.strikes(u.username);
+    require("../lib/events").alertAdmin("topup", "🚨 สลิปปลอม", [`ผู้ใช้: ${u.username}`, `ครั้งที่ ${n}${n >= 2 ? " — ถูกจำกัดการเติมด้วยสลิปแล้ว" : ""}`], 0xef4444);
+  }
   return { ok: true };
+});
+api.post("/api/admin/users/:id/clear-strikes", admin, (ctx) => {
+  const u = q.get("SELECT username FROM users WHERE id=?", int(ctx.params.id)); if (!u) throw notFound();
+  q.run("DELETE FROM security_logs WHERE username=? AND event='fake_slip'", u.username); log(ctx, "user.clear_strikes", u.username); return { ok: true };
 });
 api.post("/api/admin/topups/bulk-approve", admin, (ctx) => {
   const maxRisk = int(ctx.body.maxRisk, 30, 0, 100);
@@ -432,11 +442,18 @@ function settingsView() {
     },
   };
 }
-api.get("/api/admin/settings", admin, () => settingsView());
+api.get("/api/admin/settings", admin, ({ req }) => {
+  // safe auto-fill: an authenticated admin's own browser tells us the public address (never taken from anonymous requests)
+  try {
+    if (!getSite().siteUrl && req.headers.origin && new URL(req.headers.origin).host === req.headers.host) saveSite({ siteUrl: req.headers.origin });
+  } catch {}
+  return settingsView();
+});
 api.put("/api/admin/settings", admin, (ctx) => {
   const { site, secrets } = ctx.body;
   if (site && typeof site === "object") {
     delete site.ai; // AI config has its own endpoint
+    if (site.siteUrl !== undefined) { site.siteUrl = String(site.siteUrl).trim().replace(/\/+$/, ""); if (site.siteUrl && !/^https?:\/\/[^\s\/]+$/.test(site.siteUrl)) throw bad("ที่อยู่เว็บต้องเป็น https://โดเมน (ไม่ต้องมี / ต่อท้าย)"); }
     if (site.primaryColor && !/^#[0-9a-fA-F]{6}$/.test(site.primaryColor)) throw bad("สีหลักต้องเป็น #RRGGBB");
     if (site.accentColor && !/^#[0-9a-fA-F]{6}$/.test(site.accentColor)) throw bad("สีเน้นต้องเป็น #RRGGBB");
     saveSite(site);
