@@ -1,19 +1,14 @@
 {
   "name": "gamehub-store",
-  "version": "1.0.0",
-  "description": "ระบบร้านขายรหัสเกมและโค้ดเกมอัตโนมัติ (Full-Stack Express + SQLite)",
+  "version": "2.0.0",
+  "description": "ระบบร้านขายรหัสเกมอัตโนมัติ พร้อม AI ผู้ช่วยแอดมิน (Zero-dependency: Node.js 22.5+ เท่านั้น)",
   "main": "server.js",
+  "engines": { "node": ">=22.5.0" },
   "scripts": {
-    "start": "node server.js"
-  },
-  "dependencies": {
-    "bcryptjs": "^2.4.3",
-    "cors": "^2.8.5",
-    "dotenv": "^16.4.5",
-    "express": "^4.19.2",
-    "jsonwebtoken": "^9.0.2",
-    "promptpay-qr": "^0.5.0",
-    "qrcode": "^1.5.3",
-    "sqlite3": "^5.1.7"
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch server.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "reset-admin": "node --disable-warning=ExperimentalWarning scripts/reset-admin.js",
+    "import-v1": "node --disable-warning=ExperimentalWarning scripts/import-v1.js"
   }
 }

@@ -1,274 +1,172 @@
-require("dotenv").config();
-const crypto = require("crypto");
-const express = require("express");
-const cors = require("cors");
-const bcrypt = require("bcryptjs");
-const jwt = require("jsonwebtoken");
-const path = require("path");
-const { run, get, all, initDB } = require("./db");
-
-const app = express();
-const PORT = process.env.PORT || 3000;
-const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString("hex");
-
-app.use(cors());
-app.use(express.json({ limit: "10mb" }));
-app.use(express.static(path.join(__dirname, "public")));
-
-app.get("/api/health", (req, res) => res.json({ ok: true, time: new Date().toISOString() }));
-
-function authMiddleware(req, res, next) {
-  const header = req.headers.authorization || "";
-  const token = header.startsWith("Bearer ") ? header.slice(7) : null;
-  if (!token) return res.status(401).json({ error: "กรุณาเข้าสู่ระบบ" });
+"use strict";
+try { require("dotenv").config(); } catch { loadDotEnv(); }
+function loadDotEnv() {
+  // Minimal .env loader so the project has zero npm dependencies.
   try {
-    req.user = jwt.verify(token, JWT_SECRET);
-    next();
-  } catch {
-    res.status(401).json({ error: "Session หมดอายุ กรุณาเข้าสู่ระบบใหม่" });
-  }
+    const txt = require("fs").readFileSync(require("path").join(__dirname, ".env"), "utf8");
+    for (const line of txt.split(/\r?\n/)) {
+      const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+      if (m && !line.trim().startsWith("#") && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+    }
+  } catch {}
 }
 
-// Unified Auth endpoint (compatible with frontend!)
-app.post("/api/auth", async (req, res) => {
-  try {
-    const { action, username, email, password } = req.body || {};
-    const cleanUser = String(username || "").trim().slice(0, 40);
-    if (action === "register") {
-      if (!cleanUser || !password) return res.status(400).json({ error: "กรอกชื่อผู้ใช้และรหัสผ่าน" });
-      const existing = await get(`SELECT id FROM users WHERE username = ?`, [cleanUser]);
-      if (existing) return res.status(400).json({ error: "ชื่อผู้ใช้นี้ถูกใช้งานแล้ว" });
-      const countRow = await get(`SELECT COUNT(*) AS c FROM users`);
-      const role = countRow.c === 0 ? "admin" : "member";
-      const hash = await bcrypt.hash(password, 10);
-      const r = await run(`INSERT INTO users (username, email, password_hash, role, balance) VALUES (?, ?, ?, ?, 0)`, [cleanUser, email || "", hash, role]);
-      const user = await get(`SELECT id, username, email, role, balance FROM users WHERE id = ?`, [r.lastID]);
-      const token = jwt.sign({ id: user.id, username: user.username, role: user.role }, JWT_SECRET, { expiresIn: "7d" });
-      return res.json({ token, user });
-    }
-    if (action === "login") {
-      const user = await get(`SELECT * FROM users WHERE username = ?`, [cleanUser]);
-      if (!user || !(await bcrypt.compare(password, user.password_hash))) {
-        return res.status(401).json({ error: "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง" });
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const { URL } = require("url");
+
+const [major, minor] = process.versions.node.split(".").map(Number);
+if (major < 22 || (major === 22 && minor < 5)) {
+  console.error(`\n❌ ต้องใช้ Node.js 22.5 ขึ้นไป (เครื่องคุณคือ ${process.versions.node})\n   ดาวน์โหลด: https://nodejs.org\n`);
+  process.exit(1);
+}
+
+const dbm = require("./lib/db");
+dbm.init();
+const { q, getSite } = dbm;
+const A = require("./lib/auth");
+const { dispatch } = require("./lib/router");
+const { HttpError, clientIp, rateLimit } = require("./lib/util");
+const { UP } = require("./lib/uploads");
+const S = require("./lib/services");
+require("./routes/shop");
+require("./routes/admin");
+require("./routes/ai");
+
+const PORT = Number(process.env.PORT || 3000);
+const PUBLIC = path.join(__dirname, "public");
+const MIME = {
+  ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json",
+  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".txt": "text/plain; charset=utf-8", ".webmanifest": "application/manifest+json",
+};
+
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
+  "img-src 'self' data: blob: https:",
+  "connect-src 'self'",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join("; ");
+
+function secHeaders(res) {
+  res.setHeader("Content-Security-Policy", CSP);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "same-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  if (process.env.FORCE_HTTPS === "1") res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+}
+
+function serveFile(req, res, full, immutable = false) {
+  let st;
+  try { st = fs.statSync(full); } catch { return false; }
+  if (!st.isFile()) return false;
+  const ext = path.extname(full).toLowerCase();
+  const etag = `W/"${st.size}-${Math.floor(st.mtimeMs)}"`;
+  const headers = { "Content-Type": MIME[ext] || "application/octet-stream", ETag: etag, "Cache-Control": immutable ? "public, max-age=604800" : "no-cache" };
+  if (req.headers["if-none-match"] === etag) { res.writeHead(304, headers); res.end(); return true; }
+  res.writeHead(200, { ...headers, "Content-Length": st.size });
+  if (req.method === "HEAD") return res.end(), true;
+  fs.createReadStream(full).pipe(res);
+  return true;
+}
+
+function safeJoin(base, rel) {
+  const full = path.normalize(path.join(base, rel));
+  return full.startsWith(base + path.sep) || full === base ? full : null;
+}
+
+const server = http.createServer(async (req, res) => {
+  secHeaders(res);
+  let url;
+  try { url = new URL(req.url, "http://x"); } catch { res.writeHead(400); return res.end(); }
+  const p = decodeURIComponent(url.pathname.replace(/\0/g, ""));
+
+  if (p.startsWith("/api/")) {
+    try {
+      // CSRF-ish guard: state-changing requests must be same-origin when an Origin header is present
+      if (req.method !== "GET" && req.headers.origin) {
+        const o = new URL(req.headers.origin);
+        if (o.host !== req.headers.host && !(process.env.CORS_ORIGINS || "").split(",").includes(req.headers.origin)) throw new HttpError(403, "Origin not allowed");
       }
-      if (user.banned) return res.status(403).json({ error: "บัญชีนี้ถูกระงับการใช้งาน" });
-      const token = jwt.sign({ id: user.id, username: user.username, role: user.role }, JWT_SECRET, { expiresIn: "7d" });
-      return res.json({ token, user: { id: user.id, username: user.username, email: user.email, role: user.role, balance: Number(user.balance || 0) } });
+      rateLimit("api:" + clientIp(req), 600, 60e3);
+      const out = await dispatch(req, res, url);
+      if (out && out.__handled) return;
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(JSON.stringify(out === undefined ? { ok: true } : out));
+    } catch (e) {
+      if (res.headersSent) return res.end();
+      const status = e instanceof HttpError ? e.status : 500;
+      if (status === 500) console.error("[500]", req.method, p, e);
+      res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ error: status === 500 ? "เกิดข้อผิดพลาดภายในระบบ" : e.message, ...(e.extra || {}) }));
     }
-    res.status(400).json({ error: "Unknown action" });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+    return;
   }
-});
 
-// Unified Store Sync endpoint (shared SQLite DB across all browsers & devices!)
-app.get("/api/store-sync", async (req, res) => {
-  try {
-    const countRow = await get(`SELECT COUNT(*) AS c FROM users`);
-    const row = await get(`SELECT value FROM settings WHERE key = 'store_state'`);
-    const store = row ? JSON.parse(row.value) : null;
-    let publicStore = null;
-    if (store) {
-      const publicProducts = (store.products || []).map(p => ({
-        ...p,
-        stockCount: Array.isArray(p.stock) ? p.stock.length : (p.stockCount || 0),
-        stock: new Array(Array.isArray(p.stock) ? p.stock.length : (p.stockCount || 0)).fill("LOCKED")
-      }));
-      publicStore = {
-        settings: { ...store.settings, ai: undefined, webhook: undefined },
-        categories: store.categories || [],
-        products: publicProducts,
-        carousels: store.carousels || [],
-        shortcuts: store.shortcuts || [],
-        reviews: store.reviews || [],
-        gachaRewards: store.gachaRewards || [],
-        soldCount: store.soldCount || 0
-      };
-    }
-    res.json({ online: true, usersCount: countRow.c || 0, hasAdmin: countRow.c > 0, store: publicStore });
-  } catch (err) {
-    res.status(500).json({ online: false, error: err.message });
+  if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405); return res.end(); }
+
+  if (p.startsWith("/uploads/")) {
+    const full = safeJoin(UP, p.slice(9));
+    if (full && serveFile(req, res, full, true)) return;
+    res.writeHead(404); return res.end("Not found");
   }
+
+  const rel = p === "/" ? "index.html" : p.slice(1);
+  const full = safeJoin(PUBLIC, rel);
+  if (full && serveFile(req, res, full, /^(assets)\//.test(rel))) return;
+  if (path.extname(p)) { res.writeHead(404); return res.end("Not found"); }
+  // SPA fallback
+  serveFile(req, res, path.join(PUBLIC, "index.html"));
 });
 
-app.post("/api/store-sync", authMiddleware, async (req, res) => {
-  try {
-    const body = req.body || {};
-    if (body.action === "me") {
-      const u = await get(`SELECT id, username, email, role, balance, banned FROM users WHERE id = ?`, [req.user.id]);
-      const row = await get(`SELECT value FROM settings WHERE key = 'store_state'`);
-      const store = row ? JSON.parse(row.value) : {};
-      const myOrders = (store.orders || []).filter(o => o.userId === u.id || o.username === u.username);
-      const myTopups = (store.topups || []).filter(t => t.userId === u.id || t.username === u.username);
-      return res.json({ user: u, myOrders, myTopups });
-    }
-    if (body.action === "redeem") {
-      const code = String(body.code || "").trim().toUpperCase();
-      const row = await get(`SELECT value FROM settings WHERE key = 'store_state'`);
-      const store = row ? JSON.parse(row.value) : null;
-      const cp = store && (store.coupons || []).find(c => c.code.toUpperCase() === code && c.type === "redeem_topup" && c.active && c.used < c.maxUses);
-      if (!cp) return res.status(400).json({ error: "กิ๊ฟโค้ดไม่ถูกต้องหรือถูกใช้ครบแล้ว" });
-      cp.used += 1;
-      const amt = Number(cp.value || 0);
-      await run(`UPDATE users SET balance = balance + ? WHERE id = ?`, [amt, req.user.id]);
-      const u = await get(`SELECT username, balance FROM users WHERE id = ?`, [req.user.id]);
-      const topupObj = { id: "TOP-" + Date.now().toString().slice(-6), userId: req.user.id, username: u.username, channel: `กิ๊ฟโค้ด (${cp.code})`, amount: amt, ref: cp.code, status: "สำเร็จ", dateISO: new Date().toISOString().slice(0, 10), createdAt: new Date().toLocaleString("th-TH") };
-      if (!Array.isArray(store.topups)) store.topups = [];
-      store.topups.unshift(topupObj);
-      await run(`INSERT OR REPLACE INTO settings (key, value) VALUES ('store_state', ?)`, [JSON.stringify(store)]);
-      return res.json({ ok: true, amount: amt, newBalance: Number(u.balance), topup: topupObj });
-    }
-    if (req.user.role !== "admin") return res.status(403).json({ error: "Admin only" });
-    if (body.action === "save_store") {
-      await run(`INSERT OR REPLACE INTO settings (key, value) VALUES ('store_state', ?)`, [JSON.stringify(body.store)]);
-      return res.json({ ok: true });
-    }
-    if (body.action === "get_admin_store") {
-      const row = await get(`SELECT value FROM settings WHERE key = 'store_state'`);
-      const users = await all(`SELECT id, username, email, role, balance, banned, created_at FROM users ORDER BY id DESC`);
-      return res.json({ store: row ? JSON.parse(row.value) : null, users });
-    }
-    if (body.action === "update_user") {
-      const { targetId, updates } = body;
-      if (updates.balance !== undefined) await run(`UPDATE users SET balance = ? WHERE id = ?`, [updates.balance, targetId]);
-      if (updates.role !== undefined) await run(`UPDATE users SET role = ? WHERE id = ?`, [updates.role, targetId]);
-      if (updates.banned !== undefined) await run(`UPDATE users SET banned = ? WHERE id = ?`, [updates.banned ? 1 : 0, targetId]);
-      return res.json({ ok: true });
-    }
-    res.status(400).json({ error: "Bad Request" });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
+// ---------- first-run admin ----------
+function ensureAdmin() {
+  if (q.get("SELECT COUNT(*) c FROM users WHERE role='admin'").c > 0) return;
+  const username = process.env.ADMIN_USERNAME || "admin";
+  let password = process.env.ADMIN_PASSWORD;
+  let generated = false;
+  if (!password || password.length < 8) { password = crypto.randomBytes(9).toString("base64url"); generated = true; }
+  const existing = q.get("SELECT id FROM users WHERE username=?", username);
+  if (existing) q.run("UPDATE users SET role='admin', password_hash=? WHERE id=?", A.hashPassword(password), existing.id);
+  else q.run("INSERT INTO users(username,password_hash,role,referral_code,must_change_pw) VALUES(?,?,?,?,?)", username, A.hashPassword(password), "admin", S.genReferralCode(), generated ? 1 : 0);
+  console.log("\n==============================================================");
+  console.log("  สร้างบัญชีผู้ดูแลระบบ (Admin) ครั้งแรกแล้ว");
+  console.log(`  ชื่อผู้ใช้ : ${username}`);
+  console.log(`  รหัสผ่าน   : ${password}${generated ? "   <-- จดไว้ แล้วเปลี่ยนหลังเข้าสู่ระบบ" : ""}`);
+  console.log("==============================================================\n");
+}
 
-app.post("/api/buy-product", authMiddleware, async (req, res) => {
-  try {
-    const { productId, qty = 1, couponCode } = req.body || {};
-    const count = Math.max(1, Math.min(50, parseInt(qty, 10) || 1));
-    const row = await get(`SELECT value FROM settings WHERE key = 'store_state'`);
-    const store = row ? JSON.parse(row.value) : null;
-    if (!store) return res.status(404).json({ error: "ยังไม่มีข้อมูลร้านค้า" });
-    const product = (store.products || []).find(p => p.id === productId);
-    if (!product || !Array.isArray(product.stock) || product.stock.length < count) {
-      return res.status(400).json({ error: "สต็อกสินค้าไม่เพียงพอ" });
-    }
-    let subtotal = Number(product.price) * count;
-    let discount = 0;
-    if (couponCode) {
-      const cp = (store.coupons || []).find(c => c.code.toUpperCase() === couponCode.trim().toUpperCase() && c.active && c.type !== "redeem_topup" && c.used < c.maxUses);
-      if (cp) {
-        discount = cp.type === "discount_percent" ? Math.round(subtotal * (Number(cp.value) / 100)) : Math.min(subtotal, Number(cp.value));
-        cp.used += 1;
-      }
-    }
-    const afterDiscount = Math.max(0, subtotal - discount);
-    const fee = store.settings?.feeEnabled ? Math.round(afterDiscount * ((store.settings?.feePercent || 0) / 100)) : 0;
-    const total = afterDiscount + fee;
+// ---------- daily summary + housekeeping ----------
+function scheduleJobs() {
+  let lastSummary = new Date().toISOString().slice(0, 10);
+  setInterval(() => {
+    const d = new Date().toISOString().slice(0, 10);
+    if (d === lastSummary) return;
+    lastSummary = d;
+    try {
+      const y = q.get("SELECT COUNT(*) n, COALESCE(SUM(total-refunded),0) s FROM orders WHERE date(created_at)=date('now','-1 day')");
+      const t = q.get("SELECT COALESCE(SUM(amount),0) s FROM topups WHERE status='approved' AND date(created_at)=date('now','-1 day')");
+      const pending = q.get("SELECT COUNT(*) c FROM topups WHERE status='pending'").c;
+      require("./lib/events").alertAdmin("dailySummary", "📊 สรุปยอดเมื่อวาน", [`ออเดอร์ ${y.n} รายการ ยอดขาย ฿${y.s}`, `เติมเงิน ฿${t.s}`, `รอตรวจสอบเติมเงิน ${pending} รายการ`]);
+    } catch (e) { console.error("daily summary failed", e.message); }
+    q.run("DELETE FROM security_logs WHERE created_at < datetime('now','-90 days')");
+    q.run("DELETE FROM webhook_logs WHERE created_at < datetime('now','-30 days')");
+    q.run("DELETE FROM notifications WHERE read=1 AND created_at < datetime('now','-60 days')");
+  }, 60e3).unref();
+}
 
-    const u = await get(`SELECT username, balance, banned FROM users WHERE id = ?`, [req.user.id]);
-    if (!u || u.banned) return res.status(403).json({ error: "บัญชีถูกระงับ" });
-    if (Number(u.balance) < total) return res.status(400).json({ error: "ยอดเงินคงเหลือไม่เพียงพอ" });
-
-    const newBalance = Number(u.balance) - total;
-    const items = product.stock.splice(0, count);
-    store.soldCount = (store.soldCount || 0) + count;
-    const orderCode = "ORD-" + Date.now().toString().slice(-6);
-    const orderObj = { id: orderCode, userId: req.user.id, username: u.username, productId: product.id, productName: product.name, qty: count, total, items, dateISO: new Date().toISOString().slice(0, 10), createdAt: new Date().toLocaleString("th-TH") };
-    if (!Array.isArray(store.orders)) store.orders = [];
-    store.orders.unshift(orderObj);
-
-    await run(`UPDATE users SET balance = ? WHERE id = ?`, [newBalance, req.user.id]);
-    await run(`INSERT OR REPLACE INTO settings (key, value) VALUES ('store_state', ?)`, [JSON.stringify(store)]);
-    res.json({ ok: true, orderCode, total, items, newBalance, order: orderObj });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-
-// Auto-save endpoint for all customer actions (reviews, tickets, checkin, gacha, pending slip)
-app.post("/api/customer-action", authMiddleware, async (req, res) => {
-  try {
-    const { action, payload } = req.body || {};
-    const row = await get(`SELECT value FROM settings WHERE key = 'store_state'`);
-    const store = row ? JSON.parse(row.value) : {};
-    const u = await get(`SELECT id, username, balance FROM users WHERE id = ?`, [req.user.id]);
-    if (!u) return res.status(404).json({ error: "User not found" });
-
-    if (action === "review" && payload) {
-      if (!Array.isArray(store.reviews)) store.reviews = [];
-      store.reviews.unshift({ ...payload, username: u.username });
-    } else if (action === "ticket" && payload) {
-      if (!Array.isArray(store.tickets)) store.tickets = [];
-      store.tickets.unshift({ ...payload, userId: u.id, username: u.username });
-    } else if (action === "slip_submit" && payload) {
-      if (!Array.isArray(store.topups)) store.topups = [];
-      store.topups.unshift({ ...payload, userId: u.id, username: u.username });
-    } else if (action === "balance_sync" && typeof payload?.balance === "number") {
-      await run(`UPDATE users SET balance = ? WHERE id = ?`, [Math.max(0, payload.balance), u.id]);
-    }
-
-    await run(`INSERT OR REPLACE INTO settings (key, value) VALUES ('store_state', ?)`, [JSON.stringify(store)]);
-    res.json({ ok: true, savedAt: new Date().toISOString() });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-
-// Bank Slip & TrueMoney Auto-Verify Routes (works with SlipOK / TrueMoney API env vars, or falls back cleanly to free Admin 1-Click Approval)
-app.post("/api/verify-slip", authMiddleware, async (req, res) => {
-  try {
-    const { qrPayload, imageBase64 } = req.body || {};
-    if (!process.env.SLIPOK_API_URL || !process.env.SLIPOK_API_KEY) {
-      return res.status(503).json({ error: "SLIPOK_NOT_CONFIGURED" });
-    }
-    const r = await fetch(process.env.SLIPOK_API_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-authorization": process.env.SLIPOK_API_KEY },
-      body: JSON.stringify({ data: qrPayload, files: imageBase64, log: true })
-    });
-    const result = await r.json();
-    if (!result.success || !result.data) return res.status(400).json({ error: result.message || "สลิปไม่ถูกต้อง" });
-    const amount = Number(result.data.amount || 0);
-    const transRef = String(result.data.transRef || "");
-    if (!transRef || amount <= 0) return res.status(400).json({ error: "ไม่พบยอดเงินในสลิป" });
-
-    await run(`UPDATE users SET balance = balance + ? WHERE id = ?`, [amount, req.user.id]);
-    const u = await get(`SELECT balance FROM users WHERE id = ?`, [req.user.id]);
-    res.json({ ok: true, amount, newBalance: Number(u.balance), transRef });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post("/api/verify-truemoney", authMiddleware, async (req, res) => {
-  try {
-    const { voucherUrl } = req.body || {};
-    const match = String(voucherUrl || "").match(/v=([a-zA-Z0-9]{18,40})/);
-    if (!match) return res.status(400).json({ error: "รูปแบบลิงก์ซองอั่งเปาไม่ถูกต้อง" });
-    if (!process.env.TRUEMONEY_API_URL || !process.env.TRUEMONEY_PHONE) {
-      return res.status(503).json({ error: "TRUEMONEY_NOT_CONFIGURED" });
-    }
-    const r = await fetch(process.env.TRUEMONEY_API_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.TRUEMONEY_API_KEY || ""}` },
-      body: JSON.stringify({ voucher: match[1], phone: process.env.TRUEMONEY_PHONE })
-    });
-    const data = await r.json();
-    const amount = Number(data.amount || 0);
-    if (!data.success || amount <= 0) return res.status(400).json({ error: data.message || "รับซองไม่สำเร็จ" });
-
-    await run(`UPDATE users SET balance = balance + ? WHERE id = ?`, [amount, req.user.id]);
-    const u = await get(`SELECT balance FROM users WHERE id = ?`, [req.user.id]);
-    res.json({ ok: true, amount, newBalance: Number(u.balance) });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get("*", (req, res) => res.sendFile(path.join(__dirname, "public", "index.html")));
-
-initDB().then(() => {
-  app.listen(PORT, "0.0.0.0", () => console.log(`GAMEHUB 24/7 Server running on port ${PORT}`));
-});
+if (require.main === module) {
+  ensureAdmin();
+  scheduleJobs();
+  server.listen(PORT, "0.0.0.0", () => console.log(`✅ GAMEHUB พร้อมใช้งานที่ http://localhost:${PORT}`));
+  const shutdown = () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); };
+  process.on("SIGINT", shutdown); process.on("SIGTERM", shutdown);
+}
+module.exports = { server, ensureAdmin };
