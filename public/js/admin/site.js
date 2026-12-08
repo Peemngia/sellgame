@@ -1,4 +1,4 @@
-import { api, state, html, icon, mount, $, $$, onMany, toast, confirmBox, readImage, download, dt, ago, num, esc } from "../lib.js";
+import { api, state, html, icon, mount, $, $$, onMany, toast, fail, confirmBox, readImage, download, dt, ago, num, esc } from "../lib.js";
 import { head, field, toggle, table, formModal, formData, money, tabs, loadingBox } from "./ui.js";
 
 let key = "content", ctab = "banners", stab = "store", ltab = "audit", S = null, items = [];
@@ -42,6 +42,7 @@ async function drawSettings() {
     store: () => html`<div class="row gap-s wrap">${[["หมึกแดง (ค่าเริ่มต้น)", "#2a0f0a", "#c1121f"], ["ครามทอง", "#0f1b3d", "#c8962e"], ["หยกเขียว", "#0e2a22", "#16a34a"], ["ม่วงราตรี", "#1e1038", "#7c3aed"], ["ฟ้าสดใส", "#111827", "#2563eb"]].map(([n, p1, a]) => html`<button type="button" class="preset" data-act="s-preset" data-p="${p1}" data-a="${a}"><i style="background:${a}"></i>${n}</button>`)}</div>
       <div class="grid g2">${I("ชื่อร้าน", "storeName")}${I("ที่อยู่เว็บ (ใช้สร้างปุ่มอนุมัติในแชท Discord)", "siteUrl", { ph: "https://shop.example.com" })}${I("สโลแกน", "tagline")}<div class="span2">${I("ข้อความต้อนรับ (Hero)", "heroTitle")}</div><div class="span2">${I("คำอธิบายร้าน", "description", { type: "textarea", rows: 2 })}</div>${I("โลโก้ (URL)", "logoUrl")}${I("ข้อความประกาศ", "announcement")}${I("สีหลัก", "primaryColor", { type: "color" })}${I("สีเน้น", "accentColor", { type: "color" })}</div>
       ${T("แสดงแถบประกาศ", "showAnnouncement")}${T("โหมดปิดปรับปรุงร้าน", "maintenanceMode", "ลูกค้าจะเข้าไม่ได้ (แอดมินเข้าได้)")}${I("ข้อความตอนปิดปรับปรุง", "maintenanceMessage")}
+      <h4 class="mt">ป๊อปอัปโปรโมชัน (เด้งตอนเข้าเว็บ ครั้งเดียวต่อเครื่อง)</h4>${T("เปิดป๊อปอัป", "popup.enabled", "เปลี่ยนข้อความแล้วลูกค้าจะเห็นอีกครั้งอัตโนมัติ")}<div class="grid g2">${I("หัวข้อ", "popup.title")}${I("ปุ่ม", "popup.buttonText")}<div class="span2">${I("ข้อความ", "popup.body", { type: "textarea", rows: 2 })}</div>${I("รูป (URL)", "popup.image")}${I("ลิงก์ปุ่ม", "popup.link", { ph: "/shop" })}</div>
       <h4 class="mt">ช่องทางติดต่อ</h4><div class="grid g2">${["discord", "facebook", "instagram", "line", "telegram", "email"].map((c) => I(c, "contacts." + c))}</div>`,
     pay: () => html`<h4>บัญชีธนาคาร / พร้อมเพย์</h4><div class="grid g2">${I("ธนาคาร", "bank.bankName")}${I("เลขบัญชี", "bank.accountNumber")}${I("ชื่อบัญชี", "bank.accountName")}${I("เลขพร้อมเพย์ (เบอร์/บัตร ปชช.)", "bank.promptpayId")}</div>${T("เปิดพร้อมเพย์ QR", "bank.promptpayEnabled")}${T("เปิดรับสลิปโอนเงิน", "bank.slipEnabled")}
       <h4 class="mt">🤝 อนุมัติสลิปอัตโนมัติสำหรับลูกค้าประจำ (ไม่ต้องมี SlipOK)</h4>
@@ -96,13 +97,23 @@ function collect(f) {
 }
 // ---------- logs ----------
 async function drawLogs() {
-  mount($("#aview"), html`${head("บันทึกและสำรองข้อมูล", "", html`<button class="btn primary" data-act="backup">${icon("db", 16)} ดาวน์โหลดสำรองข้อมูล (.db)</button>`)}${tabs([["audit", "การกระทำของทีมงาน"], ["sec", "ความปลอดภัย/ล็อกอิน"], ["ledger", "ส่งออกข้อมูล"]], ltab, "l-tab")}<div id="lbody">${loadingBox()}</div>`);
+  mount($("#aview"), html`${head("บันทึกและสำรองข้อมูล", "", html`<button class="btn primary" data-act="backup">${icon("db", 16)} ดาวน์โหลดสำรองข้อมูล (.db)</button>`)}${tabs([["audit", "การกระทำของทีมงาน"], ["sec", "ความปลอดภัย/ล็อกอิน"], ["backup", "สำรองข้อมูล"], ["ledger", "ส่งออกข้อมูล"]], ltab, "l-tab")}<div id="lbody">${loadingBox()}</div>`);
   const b = $("#lbody");
   if (ltab === "audit") { const r = await api.get("/admin/audit"); b.innerHTML = html`<div class="card">${table([{ h: "เวลา", f: (l) => dt(l.created_at) }, { h: "ผู้ทำ", f: (l) => html`${l.actor_name} <span class="badge">${l.via}</span>` }, { h: "การกระทำ", f: (l) => l.action }, { h: "เป้าหมาย", f: (l) => l.target }, { h: "รายละเอียด", f: (l) => html`<span class="xs muted">${String(l.detail || "").slice(0, 120)}</span>` }], r.logs)}</div>`.s; }
   else if (ltab === "sec") { const r = await api.get("/admin/security-logs"); b.innerHTML = html`<div class="card">${table([{ h: "เวลา", f: (l) => dt(l.created_at) }, { h: "เหตุการณ์", f: (l) => html`<span class="badge ${/fail|lock|denied/i.test(l.event) ? "danger" : ""}">${l.event}</span>` }, { h: "ผู้ใช้", f: (l) => l.username }, { h: "IP", f: (l) => l.ip }], r.logs)}</div>`.s; }
+  else if (ltab === "backup") await drawBackups();
   else b.innerHTML = html`<div class="card stack"><p class="muted">ส่งออกเป็น CSV (เปิดใน Excel ได้ ภาษาไทยไม่เพี้ยน)</p><div class="row gap wrap">${["orders", "users", "topups", "ledger"].map((w) => html`<button class="btn" data-act="export" data-what="${w}">${icon("download", 14)} ${{ orders: "ออเดอร์", users: "สมาชิก", topups: "เติมเงิน", ledger: "บัญชีเครดิต" }[w]}</button>`)}</div></div>`.s;
 }
 
+async function drawBackups() {
+  const r = await api.get("/admin/backups"); const b = $("#lbody");
+  b.innerHTML = html`<div class="card stack"><div class="row between wrap gap"><p class="muted">ระบบสำรองอัตโนมัติทุกวัน เก็บ 7 ชุดล่าสุด ไฟล์อยู่ในโฟลเดอร์ data/backups (บน Render ควรผูก Disk ไว้)</p><button class="btn primary" data-act="bk-now">${icon("db", 16)} สำรองตอนนี้</button></div>
+    ${table([{ h: "ไฟล์", f: (x) => x.file }, { h: "เวลา", f: (x) => dt(x.at) }, { h: "ขนาด", cls: "num", f: (x) => (x.size / 1048576).toFixed(2) + " MB" }, { h: "", f: (x) => html`<button class="btn sm" data-act="bk-dl" data-f="${x.file}">${icon("download", 14)} ดาวน์โหลด</button>` }], r.backups, { empty: "ยังไม่มีไฟล์สำรอง" })}</div>`.s;
+}
+onMany({
+  "bk-now": async () => { await api.post("/admin/backups", {}); toast("สำรองข้อมูลแล้ว", "success"); drawBackups(); },
+  "bk-dl": async (el) => { const r = await fetch("/api/admin/backups/" + encodeURIComponent(el.dataset.f), { headers: { Authorization: "Bearer " + state.token } }); if (!r.ok) return fail(new Error("ดาวน์โหลดไม่สำเร็จ")); const u = URL.createObjectURL(await r.blob()); const a = Object.assign(document.createElement("a"), { href: u, download: el.dataset.f }); a.click(); setTimeout(() => URL.revokeObjectURL(u), 3000); },
+});
 onMany({
   "ct-tab": (el) => { ctab = el.dataset.k; drawContent(); },
   "ct-new": () => formModal("เพิ่ม" + CT[ctab].t, CT[ctab].form(), async (d, m) => { await api.post("/admin/" + ctab, d); m.close(); drawContent(); }),

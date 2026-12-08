@@ -7,7 +7,7 @@ let days = 30, data = null;
 export async function render() {
   data = await api.get("/admin/dashboard?days=" + days);
   draw();
-  if (state.user.role === "admin") loadInsights();
+  if (state.user.role === "admin") { loadSetup(); loadInsights(); }
 }
 function delta(cur, prev) { if (!prev) return ""; const p = Math.round(((cur - prev) / prev) * 100); return html`<span class="delta ${p >= 0 ? "up" : "down"}">${icon(p >= 0 ? "trend" : "trenddown", 14)} ${p >= 0 ? "+" : ""}${p}% จากช่วงก่อน</span>`; }
 function draw() {
@@ -16,6 +16,7 @@ function draw() {
   mount($("#aview"), html`${head("ภาพรวมร้านค้า", `ข้อมูลย้อนหลัง ${days} วัน`, html`<select data-change="dash-days" style="width:auto">${[[7, "7 วัน"], [14, "14 วัน"], [30, "30 วัน"], [90, "90 วัน"]].map(([v, t]) => html`<option value="${v}" ${v === days ? "selected" : ""}>${t}</option>`)}</select><button class="btn" data-act="dash-refresh">${icon("refresh", 16)}</button>`)}
     ${(d.pending.topups || d.pending.tickets) ? html`<div class="card accent mb row gap wrap">${icon("bell", 20)}<b>รอดำเนินการ:</b>
       ${d.pending.topups ? html`<a class="badge warn" href="/admin/topups">เติมเงินรอตรวจ ${d.pending.topups}</a>` : ""}${d.pending.tickets ? html`<a class="badge danger" href="/admin/tickets">ตั๋วรอตอบ ${d.pending.tickets}</a>` : ""}${d.pending.reviews ? html`<a class="badge info" href="/admin/reviews">รีวิวยังไม่ตอบ ${d.pending.reviews}</a>` : ""}</div>` : ""}
+    <div id="setup"></div>
     <div class="grid g4 g-keep2 mb">
       <div class="card kpi"><span class="lbl">${icon("cash", 15)} ยอดขายสุทธิ</span><span class="val">${money(k.revenue)}</span>${delta(k.revenue, k.revenuePrev)}</div>
       <div class="card kpi"><span class="lbl">${icon("trend", 15)} กำไรขั้นต้น</span><span class="val">${money(k.profit)}</span><span class="muted xs">${k.revenue ? Math.round((k.profit / k.revenue) * 100) : 0}% ของยอดขาย</span></div>
@@ -33,6 +34,17 @@ function draw() {
     <div class="card mt"><b>กิจกรรมล่าสุดของทีมงาน</b>${d.recent.map((r) => html`<div class="row gap small mt-s"><span class="badge">${r.via}</span><span><b>${r.actor_name}</b> ${r.action} <span class="muted">${r.target}</span></span><span class="muted xs" style="margin-left:auto">${ago(r.created_at)}</span></div>`)}</div>`);
   if (innerWidth < 900) $("#dash-main").style.gridTemplateColumns = "1fr";
 }
+async function loadSetup() {
+  const box = $("#setup"); if (!box) return;
+  try {
+    const r = await api.get("/admin/setup-status"); if (r.done === r.total || store.get("gh_setup_hide") === "1") return;
+    const pct = Math.round((r.done / r.total) * 100);
+    mount(box, html`<div class="card mb stack-s"><div class="row between wrap gap"><div><b>${icon("flag", 16)} เริ่มต้นตั้งค่าร้าน — ${r.done}/${r.total} ขั้นตอน</b><div class="muted xs">ทำตามลำดับเพื่อให้ร้านพร้อมขายจริง</div></div><button class="btn sm" data-act="setup-hide">ซ่อน</button></div>
+      <div class="progress"><b style="width:${pct}%"></b></div>
+      <div class="grid g2">${r.items.map((i) => html`<a class="setup-item ${i.done ? "done" : ""}" href="${i.link}">${icon(i.done ? "check" : "right", 16)}<span><b>${i.title}</b><small class="muted">${i.hint}</small></span></a>`)}</div></div>`);
+  } catch {}
+}
+on("setup-hide", () => { store.set("gh_setup_hide", "1"); mount($("#setup"), ""); });
 async function loadInsights() {
   const box = $("#insights"); if (!box) return;
   try {

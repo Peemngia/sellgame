@@ -161,9 +161,16 @@ api.del("/api/admin/products/:id/stock", admin, (ctx) => {
   return { removed: r.changes };
 });
 
+function checkParent(id, parent) {
+  parent = int(parent, 0); if (!parent) return;
+  if (id && parent === id) throw bad("หมวดหมู่เป็นแม่ของตัวเองไม่ได้");
+  const p = q.get("SELECT id,parent_id FROM categories WHERE id=?", parent); if (!p) throw bad("ไม่พบหมวดหลัก");
+  if (p.parent_id) throw bad("รองรับหมวดย่อยได้ 1 ระดับ (หมวดหลัก → หมวดย่อย)");
+  if (id && q.get("SELECT 1 x FROM categories WHERE parent_id=?", id)) throw bad("หมวดนี้มีหมวดย่อยอยู่ ย้ายไปเป็นหมวดย่อยไม่ได้");
+}
 // ---------- generic content tables ----------
 const CONTENT = {
-  categories: { table: "categories", fields: { name: "s", description: "s", image: "s", featured: "b", active: "b", sort: "i" }, req: "name" },
+  categories: { table: "categories", fields: { name: "s", description: "s", image: "s", featured: "b", active: "b", sort: "i", parent_id: "i", icon: "s" }, req: "name" },
   banners: { table: "banners", fields: { title: "s", subtitle: "s", image: "s", link: "s", sort: "i", active: "b" }, req: "title" },
   shortcuts: { table: "shortcuts", fields: { title: "s", description: "s", icon: "s", sort: "i" }, req: "title" },
   faqs: { table: "faqs", fields: { question: "s", answer: "s", sort: "i" }, req: "question" },
@@ -172,10 +179,11 @@ const CONTENT = {
 const conv = { s: (v) => str(v, 2000), b: (v) => (bool(v) ? 1 : 0), i: (v) => int(v, 0), n: (v) => num(v, 0) };
 for (const [name, cfg] of Object.entries(CONTENT)) {
   const perm = name === "categories" ? staff : admin;
-  api.get(`/api/admin/${name}`, perm, () => ({ items: q.all(`SELECT * FROM ${cfg.table} ORDER BY ${cfg.fields.sort ? "sort, " : ""}id`) }));
+  api.get(`/api/admin/${name}`, perm, () => ({ items: q.all(`SELECT * FROM ${cfg.table}${name === "categories" ? ", (SELECT 0) " : ""} ORDER BY ${cfg.fields.sort ? "sort, " : ""}id`.replace(", (SELECT 0) ", "")).map((r) => (name === "categories" ? { ...r, productCount: q.get("SELECT COUNT(*) n FROM products WHERE category_id=?", r.id).n } : r)) }));
   api.post(`/api/admin/${name}`, perm, (ctx) => {
     const cols = Object.keys(cfg.fields).filter((k) => ctx.body[k] !== undefined);
     if (!str(ctx.body[cfg.req])) throw bad("กรุณากรอกข้อมูลให้ครบ");
+    if (name === "categories") checkParent(null, ctx.body.parent_id);
     if (name === "gacha" && !["credit", "points", "coupon", "none"].includes(ctx.body.type)) throw bad("ชนิดรางวัลไม่ถูกต้อง");
     const r = q.run(`INSERT INTO ${cfg.table}(${cols.join(",")}) VALUES(${cols.map(() => "?").join(",")})`, ...cols.map((c) => conv[cfg.fields[c]](ctx.body[c])));
     log(ctx, `${name}.create`, `#${r.id}`);
@@ -184,13 +192,14 @@ for (const [name, cfg] of Object.entries(CONTENT)) {
   api.put(`/api/admin/${name}/:id`, perm, (ctx) => {
     const cols = Object.keys(cfg.fields).filter((k) => ctx.body[k] !== undefined);
     if (!cols.length) return { ok: true };
+    if (name === "categories" && ctx.body.parent_id !== undefined) checkParent(int(ctx.params.id), ctx.body.parent_id);
     const r = q.run(`UPDATE ${cfg.table} SET ${cols.map((c) => c + "=?").join(",")} WHERE id=?`, ...cols.map((c) => conv[cfg.fields[c]](ctx.body[c])), int(ctx.params.id));
     if (!r.changes) throw notFound();
     log(ctx, `${name}.update`, `#${ctx.params.id}`);
     return { ok: true };
   });
   api.del(`/api/admin/${name}/:id`, perm, (ctx) => {
-    if (name === "categories") q.run("UPDATE products SET category_id=NULL WHERE category_id=?", int(ctx.params.id));
+    if (name === "categories") { q.run("UPDATE products SET category_id=NULL WHERE category_id=?", int(ctx.params.id)); q.run("UPDATE categories SET parent_id=0 WHERE parent_id=?", int(ctx.params.id)); }
     q.run(`DELETE FROM ${cfg.table} WHERE id=?`, int(ctx.params.id));
     log(ctx, `${name}.delete`, `#${ctx.params.id}`);
     return { ok: true };
@@ -279,6 +288,127 @@ api.post("/api/admin/bank-hook/regenerate", admin, (ctx) => {
 api.get("/api/admin/bank-events", staff, () => ({
   events: q.all("SELECT e.id,e.text,e.amount,e.status,e.note,e.created_at,t.code topup_code FROM bank_events e LEFT JOIN topups t ON t.id=e.topup_id ORDER BY e.id DESC LIMIT 100"),
 }));
+
+
+// ---------- setup checklist ----------
+api.get("/api/admin/setup-status", admin, (ctx) => {
+  const site = getSite(), sec = getSecrets();
+  const me = q.get("SELECT must_change_pw, totp_enabled FROM users WHERE id=?", ctx.user.id);
+  const ai = require("../lib/ai/agent");
+  const items = [
+    { key: "brand", title: "ตั้งชื่อ โลโก้ และคำอธิบายร้าน", done: !!(site.storeName && site.description && site.description.length > 15), link: "/admin/settings", hint: "แท็บ ร้านค้า" },
+    { key: "password", title: "เปลี่ยนรหัสผ่านแอดมิน", done: !me.must_change_pw, link: "/profile", hint: "หน้าโปรไฟล์" },
+    { key: "2fa", title: "เปิดใช้ 2FA ให้บัญชีแอดมิน", done: !!me.totp_enabled, link: "/profile", hint: "กันบัญชีโดนแฮก" },
+    { key: "category", title: "สร้างหมวดหมู่สินค้า", done: q.get("SELECT COUNT(*) n FROM categories").n > 0, link: "/admin/categories", hint: "รองรับหมวดหลัก/หมวดย่อย" },
+    { key: "product", title: "เพิ่มสินค้าอย่างน้อย 1 รายการ", done: q.get("SELECT COUNT(*) n FROM products WHERE active=1").n > 0, link: "/admin/products", hint: "หรือนำเข้า CSV / สั่ง AI" },
+    { key: "stock", title: "เติมสต็อกรหัสสินค้า", done: q.get("SELECT COUNT(*) n FROM product_stocks WHERE status='available'").n > 0, link: "/admin/products", hint: "ปุ่ม สต็อก ในแต่ละสินค้า" },
+    { key: "payment", title: "ตั้งบัญชีรับเงิน (พร้อมเพย์/ธนาคาร/TrueMoney)", done: !!(site.bank.promptpayId || site.bank.accountNumber || site.truemoney.phone), link: "/admin/settings", hint: "แท็บ การชำระเงิน" },
+    { key: "autopay", title: "เปิดเติมเงินอัตโนมัติ (อนุมัติสลิป / SMS / SlipOK)", done: !!(site.bank.trust?.enabled || sec.bankWebhookKey || sec.slipokKey), link: "/admin/settings", hint: "แท็บ การชำระเงิน" },
+    { key: "siteurl", title: "ใส่ URL เว็บ (ให้ลิงก์ในแจ้งเตือนใช้งานได้)", done: !!(process.env.PUBLIC_URL || site.siteUrl), link: "/admin/settings", hint: "แท็บ ร้านค้า → URL เว็บ" },
+    { key: "notify", title: "ตั้งแจ้งเตือน Discord / Telegram", done: !!(sec.discordWebhook || sec.telegramBotToken), link: "/admin/settings", hint: "แท็บ แจ้งเตือน" },
+    { key: "ai", title: "เชื่อมต่อ AI (ไม่บังคับ)", done: ai.llmReady(), link: "/admin/ai", hint: "ใช้โหมดไทยในตัวได้ถ้าไม่เชื่อม" },
+    { key: "backup", title: "สำรองข้อมูลอย่างน้อย 1 ครั้ง", done: listBackups().length > 0, link: "/admin/logs", hint: "ระบบสำรองอัตโนมัติทุกวัน" },
+  ];
+  return { items, done: items.filter((i) => i.done).length, total: items.length };
+});
+
+// ---------- backups (auto-daily + manual) ----------
+const BK_DIR = path.join(require("../lib/auth").DATA_DIR, "backups");
+function listBackups() {
+  try { return fs.readdirSync(BK_DIR).filter((f) => /^gamehub-.*\.db$/.test(f)).map((f) => { const st = fs.statSync(path.join(BK_DIR, f)); return { file: f, size: st.size, at: st.mtime.toISOString() }; }).sort((a, b) => (a.at < b.at ? 1 : -1)); } catch { return []; }
+}
+async function makeBackup(keep = 7) {
+  fs.mkdirSync(BK_DIR, { recursive: true });
+  const f = `gamehub-${new Date().toISOString().replace(/[:T]/g, "-").slice(0, 19)}.db`;
+  await require("node:sqlite").backup(db, path.join(BK_DIR, f));
+  for (const old of listBackups().slice(keep)) try { fs.unlinkSync(path.join(BK_DIR, old.file)); } catch {}
+  return f;
+}
+api.get("/api/admin/backups", admin, () => ({ backups: listBackups() }));
+api.post("/api/admin/backups", admin, async (ctx) => { const f = await makeBackup(); log(ctx, "backup.create", f); return { file: f, backups: listBackups() }; });
+api.get("/api/admin/backups/:file", admin, ({ params, res }) => {
+  const f = path.basename(params.file); if (!/^gamehub-[\w-]+\.db$/.test(f) || !fs.existsSync(path.join(BK_DIR, f))) throw notFound();
+  res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": `attachment; filename="${f}"` });
+  fs.createReadStream(path.join(BK_DIR, f)).pipe(res); return { __handled: true };
+});
+
+// ---------- reports ----------
+function report(days) {
+  days = int(days, 30, 1, 365); const since = `-${days} days`;
+  const net = "(o.total - o.refunded)";
+  const base = "FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN products p ON p.id=oi.product_id LEFT JOIN categories c ON c.id=p.category_id WHERE oi.refunded=0 AND o.created_at >= datetime('now', ?)";
+  const byCategory = q.all(`SELECT COALESCE(c.name,'ไม่มีหมวด') name, COUNT(*) qty, ROUND(SUM(oi.unit_price),2) revenue, ROUND(SUM(oi.unit_price-oi.cost),2) profit ${base} GROUP BY c.id ORDER BY revenue DESC`, since);
+  const topProfit = q.all(`SELECT oi.product_name name, COUNT(*) qty, ROUND(SUM(oi.unit_price),2) revenue, ROUND(SUM(oi.unit_price-oi.cost),2) profit ${base} GROUP BY oi.product_id ORDER BY profit DESC LIMIT 10`, since);
+  const hours = Array(24).fill(0); for (const r of q.all("SELECT CAST(strftime('%H', datetime(created_at,'+7 hours')) AS INT) h, COUNT(*) n FROM orders WHERE created_at >= datetime('now', ?) GROUP BY h", since)) hours[r.h] = r.n;
+  const wd = Array(7).fill(0); for (const r of q.all("SELECT CAST(strftime('%w', datetime(created_at,'+7 hours')) AS INT) d, COUNT(*) n FROM orders WHERE created_at >= datetime('now', ?) GROUP BY d", since)) wd[r.d] = r.n;
+  const tot = q.get(`SELECT COUNT(*) orders, COALESCE(SUM(${net}),0) revenue, COALESCE(SUM(o.discount),0) discounts, COALESCE(SUM(o.refunded),0) refunded FROM orders o WHERE o.created_at >= datetime('now', ?)`, since);
+  const buyers = q.get("SELECT COUNT(DISTINCT user_id) n FROM orders WHERE created_at >= datetime('now', ?)", since).n;
+  const firstTimers = q.get("SELECT COUNT(*) n FROM (SELECT user_id, MIN(created_at) f FROM orders GROUP BY user_id) WHERE f >= datetime('now', ?)", since).n;
+  const channels = q.all("SELECT channel, COUNT(*) n, ROUND(SUM(amount),2) amount FROM topups WHERE status='approved' AND created_at >= datetime('now', ?) GROUP BY channel", since);
+  const coupons = q.all("SELECT coupon_code code, COUNT(*) n, ROUND(SUM(discount),2) saved FROM orders WHERE coupon_code IS NOT NULL AND coupon_code<>'' AND created_at >= datetime('now', ?) GROUP BY coupon_code ORDER BY n DESC LIMIT 10", since);
+  return { days, totals: { ...tot, avgBasket: tot.orders ? Math.round((tot.revenue / tot.orders) * 100) / 100 : 0, buyers, newBuyers: firstTimers, returningBuyers: Math.max(0, buyers - firstTimers) }, byCategory, topProfit, hours, weekdays: wd, channels, coupons };
+}
+api.get("/api/admin/reports", staff, ({ query }) => report(query.days));
+
+// ---------- bulk edit + CSV import ----------
+api.post("/api/admin/products/bulk", staff, (ctx) => {
+  const ids = (Array.isArray(ctx.body.ids) ? ctx.body.ids : []).map((x) => int(x)).filter(Boolean).slice(0, 500);
+  if (!ids.length) throw bad("ยังไม่ได้เลือกสินค้า");
+  const act = str(ctx.body.action, 30), val = ctx.body.value;
+  const ph = ids.map(() => "?").join(",");
+  let changed = 0;
+  tx(() => {
+    if (act === "activate" || act === "deactivate") changed = q.run(`UPDATE products SET active=? WHERE id IN (${ph})`, act === "activate" ? 1 : 0, ...ids).changes;
+    else if (act === "feature" || act === "unfeature") changed = q.run(`UPDATE products SET featured=? WHERE id IN (${ph})`, act === "feature" ? 1 : 0, ...ids).changes;
+    else if (act === "category") { const c = int(val, 0); if (c && !q.get("SELECT 1 x FROM categories WHERE id=?", c)) throw bad("ไม่พบหมวดหมู่"); changed = q.run(`UPDATE products SET category_id=? WHERE id IN (${ph})`, c || null, ...ids).changes; }
+    else if (act === "price_percent") { const pc = num(val, 0); if (!(pc >= -90 && pc <= 500)) throw bad("เปอร์เซ็นต์ไม่ถูกต้อง"); changed = q.run(`UPDATE products SET price=ROUND(price*(1+?/100.0),2), sale_price=NULL, sale_ends_at=NULL WHERE id IN (${ph})`, pc, ...ids).changes; }
+    else if (act === "sale_percent") { const pc = num(val, 0); if (!(pc > 0 && pc < 90)) throw bad("ส่วนลดต้องอยู่ระหว่าง 1-89%"); for (const id of ids) { const p = q.get("SELECT price,cost FROM products WHERE id=?", id); if (!p) continue; const sp = Math.max(round2(p.price * (1 - pc / 100)), round2((p.cost || 0) + 0.01)); if (sp < p.price) { q.run("UPDATE products SET sale_price=? WHERE id=?", sp, id); changed++; } } }
+    else if (act === "clear_sale") changed = q.run(`UPDATE products SET sale_price=NULL, sale_ends_at=NULL WHERE id IN (${ph})`, ...ids).changes;
+    else if (act === "delete") { if (ctx.user.role !== "admin") throw forbidden("เฉพาะแอดมินเท่านั้น"); for (const id of ids) { q.run("DELETE FROM product_stocks WHERE product_id=? AND status='available'", id); q.run("DELETE FROM favorites WHERE product_id=?", id); changed += q.run("DELETE FROM products WHERE id=?", id).changes; } }
+    else throw bad("ไม่รู้จักคำสั่ง");
+  });
+  log(ctx, "product.bulk." + act, `${ids.length} รายการ`, { value: val });
+  return { changed };
+});
+function csvRows(text) {
+  const rows = []; let row = [], cur = "", q2 = false;
+  text = String(text || "").replace(/^﻿/, "").replace(/\r\n?/g, "\n");
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q2) { if (ch === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q2 = false; } else cur += ch; }
+    else if (ch === '"') q2 = true; else if (ch === "," || ch === "\t") { row.push(cur); cur = ""; } else if (ch === "\n") { row.push(cur); rows.push(row); row = []; cur = ""; } else cur += ch;
+  }
+  if (cur || row.length) { row.push(cur); rows.push(row); }
+  return rows.filter((r) => r.some((c) => c.trim()));
+}
+api.post("/api/admin/products/import", { ...staff, limit: 4 * 1024 * 1024 }, (ctx) => {
+  const rows = csvRows(ctx.body.csv); if (!rows.length) throw bad("ไม่พบข้อมูล");
+  const head = rows[0].map((h) => h.trim().toLowerCase());
+  const hasHead = head.includes("name") || head.includes("ชื่อ");
+  const cols = hasHead ? head.map((h) => ({ "ชื่อ": "name", "ราคา": "price", "ต้นทุน": "cost", "หมวดหมู่": "category", "คำอธิบาย": "description", "สต็อก": "stock", "รูป": "image" }[h] || h)) : ["name", "price", "cost", "category", "description", "stock"];
+  const data = hasHead ? rows.slice(1) : rows;
+  const res = { created: 0, updated: 0, stockAdded: 0, errors: [] };
+  data.slice(0, 1000).forEach((r, i) => {
+    const o = Object.fromEntries(cols.map((c, k) => [c, (r[k] || "").trim()]));
+    try {
+      if (!o.name) throw bad("ไม่มีชื่อสินค้า");
+      let catId = null;
+      if (o.category) { const c = q.get("SELECT id FROM categories WHERE name=?", o.category) || { id: q.run("INSERT INTO categories(name) VALUES(?)", o.category).id }; catId = c.id; }
+      const ex = q.get("SELECT * FROM products WHERE name=?", o.name);
+      let id;
+      if (ex) {
+        const f = productFields({ name: o.name, price: o.price !== "" ? num(o.price) : undefined, cost: o.cost !== "" ? num(o.cost) : undefined, description: o.description || undefined, image: o.image || undefined, categoryId: catId ?? undefined }, ex);
+        q.run("UPDATE products SET category_id=?,price=?,cost=?,image=?,description=? WHERE id=?", f.category_id, f.price, f.cost, f.image, f.description, ex.id); id = ex.id; res.updated++;
+      } else {
+        const f = productFields({ name: o.name, price: num(o.price), cost: num(o.cost, 0), description: o.description, image: o.image, categoryId: catId });
+        id = q.run(`INSERT INTO products(category_id,name,price,sale_price,sale_ends_at,cost,image,description,details,tags,featured,active,low_stock,max_qty,warranty_hours) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, f.category_id, f.name, f.price, f.sale_price, f.sale_ends_at, f.cost, f.image, f.description, f.details, f.tags, f.featured, f.active, f.low_stock, f.max_qty, f.warranty_hours).id; res.created++;
+      }
+      if (o.stock) { const r2 = S.addStock(id, o.stock.split(/\s*\|\s*/)); res.stockAdded += r2.added; }
+    } catch (e) { res.errors.push(`แถว ${i + (hasHead ? 2 : 1)}: ${e.message}`); }
+  });
+  log(ctx, "product.import", `${res.created} ใหม่ / ${res.updated} อัปเดต`);
+  return res;
+});
 
 // ---------- users ----------
 const adminUser = (u) => ({ id: u.id, username: u.username, email: u.email, role: u.role, balance: u.balance, points: u.points, totalSpent: u.total_spent, banned: !!u.banned, note: u.note, tier: S.tierFor(u.total_spent).name, totp: !!u.totp_enabled, lastLoginAt: u.last_login_at, lastIp: u.last_ip, createdAt: u.created_at });
@@ -517,4 +647,5 @@ api.get("/api/admin/export/:what", admin, (ctx) => {
   return { __handled: true };
 });
 
-module.exports = { dashboard };
+module.exports = {
+  makeBackup, report, dashboard };

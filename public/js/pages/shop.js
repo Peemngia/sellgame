@@ -42,6 +42,15 @@ onMany({
 });
 
 // ---------- /shop ----------
+const catIcon = (c) => (c.icon ? icon(c.icon, 15) : "");
+function catBar() {
+  const cats = state.boot.categories, tops = cats.filter((c) => !c.parentId);
+  const sel = cats.find((c) => String(c.id) === String(F.cat));
+  const topId = sel ? (sel.parentId || sel.id) : 0;
+  const subs = cats.filter((c) => c.parentId && c.parentId === topId);
+  return html`<div class="chips"><button class="chip ${!F.cat ? "on" : ""}" data-act="shop-cat" data-id="">ทั้งหมด</button>${tops.map((c) => html`<button class="chip ${topId === c.id ? "on" : ""}" data-act="shop-cat" data-id="${c.id}">${raw(catIcon(c).s || "")}${c.name}<small class="cnt">${c.count ?? ""}</small></button>`)}</div>
+  ${subs.length ? html`<div class="chips sub mt-s"><button class="chip sm ${String(F.cat) === String(topId) ? "on" : ""}" data-act="shop-cat" data-id="${topId}">ทุกหมวดย่อย</button>${subs.map((c) => html`<button class="chip sm ${String(F.cat) === String(c.id) ? "on" : ""}" data-act="shop-cat" data-id="${c.id}">${c.name}<small class="cnt">${c.count ?? ""}</small></button>`)}</div>` : ""}`;
+}
 const F = { cat: "", q: "", sort: "", min: "", max: "", instock: false, sale: false };
 route("/shop", async ({ query }) => {
   Object.assign(F, { cat: query.cat || "", q: query.q || "", sort: query.sort || "", min: query.min || "", max: query.max || "", instock: query.instock === "1", sale: query.sale === "1" });
@@ -50,7 +59,7 @@ route("/shop", async ({ query }) => {
     <div class="row between wrap gap mb"><h1>เลือกซื้อสินค้า</h1>
       <div class="row gap wrap"><div class="search-box" style="min-width:220px">${icon("search", 16)}<input type="search" id="shop-q" data-input="shop-q" placeholder="ค้นหาสินค้า..." value="${F.q}"></div>
       <select data-change="shop-sort" aria-label="เรียงลำดับ" style="width:auto"><option value="">แนะนำ</option><option value="popular">ขายดี</option><option value="new">ใหม่ล่าสุด</option><option value="price_asc">ราคาต่ำ → สูง</option><option value="price_desc">ราคาสูง → ต่ำ</option><option value="rating">คะแนนรีวิว</option></select></div></div>
-    <div class="chips mb"><button class="chip ${!F.cat ? "on" : ""}" data-act="shop-cat" data-id="">ทั้งหมด</button>${cats.map((c) => html`<button class="chip ${F.cat == c.id ? "on" : ""}" data-act="shop-cat" data-id="${c.id}">${c.name}</button>`)}</div>
+    <div id="shop-cats" class="mb">${catBar()}</div>
     <div class="row gap wrap mb small"><label class="check"><input type="checkbox" data-change="shop-flag" data-k="instock" ${F.instock ? "checked" : ""}> มีสินค้าเท่านั้น</label>
       <label class="check"><input type="checkbox" data-change="shop-flag" data-k="sale" ${F.sale ? "checked" : ""}> กำลังลดราคา</label>
       <span class="muted">ราคา</span><input type="number" style="width:90px" min="0" placeholder="ต่ำสุด" data-input="shop-price" data-k="min" value="${F.min}"><span>–</span><input type="number" style="width:90px" min="0" placeholder="สูงสุด" data-input="shop-price" data-k="max" value="${F.max}">
@@ -76,7 +85,7 @@ onMany({
   "shop-sort": (el) => { F.sort = el.value; loadShop(); },
   "shop-price": (el) => { F[el.dataset.k] = el.value; reload(); },
   "shop-flag": (el) => { F[el.dataset.k] = el.checked; loadShop(); },
-  "shop-cat": (el) => { F.cat = el.dataset.id; document.querySelectorAll("[data-act=shop-cat]").forEach((c) => c.classList.toggle("on", c === el)); loadShop(); },
+  "shop-cat": (el) => { F.cat = el.dataset.id; mount($("#shop-cats"), catBar()); loadShop(); },
   "shop-reset": () => navigate("/shop"),
 });
 

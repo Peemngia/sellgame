@@ -3,6 +3,8 @@ import { route, navigate, render, setHooks, current } from "./router.js";
 import { cartCount, updateBadge, openCart } from "./cart.js";
 import { refreshMe, openAuth } from "./auth.js";
 import "./pages/home.js"; import "./pages/shop.js"; import "./pages/account.js"; import "./pages/rewards.js"; import "./pages/info.js"; import "./pages/leaderboard.js";
+import "./pages/extras.js";
+import { hideSplash } from "./fx.js";
 import { mountAssistant } from "./pages/assistant.js";
 import { stopCountdowns } from "./pages/shop.js";
 
@@ -118,8 +120,10 @@ window.addEventListener("gh:logout", () => { if (layout === "admin") { layout = 
     connectStream();
     updateBadge();
     await render();
+    hideSplash();
     if (ref && !state.user) openAuth("register");
   } catch (e) {
+    hideSplash();
     $("#shell").innerHTML = `<div class="maint"><h2>เชื่อมต่อเซิร์ฟเวอร์ไม่ได้</h2><p class="muted">${esc(e.message)}</p><button class="btn" data-act="reload">ลองใหม่</button></div>`;
   }
 })();

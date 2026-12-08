@@ -1,5 +1,6 @@
 const routes = [];
 let hooks = { before: null, after: null };
+import { progressStart, progressDone } from "./fx.js";
 export const setHooks = (h) => Object.assign(hooks, h);
 export function route(pattern, handler, opts = {}) {
   const keys = [];
@@ -19,8 +20,10 @@ export async function render() {
   if (hooks.before) { const stop = await hooks.before(hit.r.opts); if (stop) return; }
   if (my !== seq) return;
   window.scrollTo({ top: 0 });
-  await hit.r.handler({ params, query: current.query, isStale: () => my !== seq });
+  progressStart();
+  try { await hit.r.handler({ params, query: current.query, isStale: () => my !== seq }); } finally { if (my === seq) progressDone(); }
   if (hooks.after) hooks.after(hit.r.opts);
+  window.dispatchEvent(new CustomEvent("gh:route", { detail: { path: url.pathname, params } }));
 }
 export function navigate(path, { replace = false } = {}) {
   if (path === location.pathname + location.search) return render();

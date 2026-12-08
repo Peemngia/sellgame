@@ -5,7 +5,7 @@ import { loadingBox } from "./ui.js";
 const isAdmin = () => state.user.role === "admin";
 const NAV = [
   ["", "ภาพรวม", "dash", "staff"], ["ai", "AI ผู้ช่วยสั่งงาน", "robot", "admin", "NEW"],
-  ["grp", "งานขาย"], ["products", "สินค้าและสต็อก", "box", "staff"], ["categories", "หมวดหมู่", "list", "staff"], ["orders", "ออเดอร์", "receipt", "staff"], ["topups", "เติมเงิน", "wallet", "staff", "topups"], ["coupons", "คูปอง / กิ๊ฟโค้ด", "ticket", "admin"],
+  ["grp", "งานขาย"], ["products", "สินค้าและสต็อก", "box", "staff"], ["categories", "หมวดหมู่", "list", "staff"], ["orders", "ออเดอร์", "receipt", "staff"], ["reports", "รายงานวิเคราะห์", "chart", "staff"], ["topups", "เติมเงิน", "wallet", "staff", "topups"], ["coupons", "คูปอง / กิ๊ฟโค้ด", "ticket", "admin"],
   ["grp", "ลูกค้า"], ["users", "สมาชิก", "users", "staff"], ["tickets", "ตั๋วแจ้งปัญหา", "chat", "staff", "tickets"], ["reviews", "รีวิว", "star", "staff", "reviews"],
   ["grp", "ร้านค้า", "admin"], ["content", "แบนเนอร์ / FAQ", "image", "admin"], ["gacha", "สุ่มรางวัล", "dice", "admin"], ["broadcast", "ส่งประกาศ", "megaphone", "admin"],
   ["grp", "ระบบ", "admin"], ["settings", "ตั้งค่าร้าน", "cog", "admin"], ["logs", "บันทึกและสำรองข้อมูล", "audit", "admin"],
@@ -13,7 +13,7 @@ const NAV = [
 const PAGES = {
   "": () => import("./dashboard.js"), ai: () => import("./ai.js"),
   products: () => import("./catalog.js"), categories: () => import("./catalog.js"),
-  orders: () => import("./sales.js"), topups: () => import("./sales.js"), coupons: () => import("./sales.js"),
+  reports: () => import("./reports.js"), orders: () => import("./sales.js"), topups: () => import("./sales.js"), coupons: () => import("./sales.js"),
   users: () => import("./people.js"), tickets: () => import("./people.js"), reviews: () => import("./people.js"),
   content: () => import("./site.js"), gacha: () => import("./site.js"), broadcast: () => import("./site.js"), settings: () => import("./site.js"), logs: () => import("./site.js"),
 };

@@ -145,6 +145,8 @@ function ensureAdmin() {
 
 // ---------- daily summary + housekeeping ----------
 function scheduleJobs() {
+  const bk = () => require("./routes/admin").makeBackup().catch((e) => console.error("backup failed", e.message));
+  setTimeout(bk, 60e3).unref(); setInterval(bk, 24 * 3600e3).unref();
   setInterval(() => { try { require("./lib/services").expireAutoTopups(); } catch {} }, 10 * 60e3).unref();
   let lastSummary = new Date().toISOString().slice(0, 10);
   setInterval(() => {

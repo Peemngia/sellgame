@@ -15,7 +15,13 @@ function publicSite() {
   const { ai, notify, ...rest } = s;
   return { ...rest, ai: { assistantEnabled: !!ai.assistantEnabled && s.features.assistant, assistantName: ai.assistantName } };
 }
-const catRow = (c) => ({ id: c.id, name: c.name, description: c.description, image: c.image, featured: !!c.featured });
+const catRow = (c) => ({ id: c.id, name: c.name, description: c.description, image: c.image, featured: !!c.featured, parentId: c.parent_id || 0, icon: c.icon || "" });
+// category + all its descendants (max 3 levels deep)
+function catFamily(id) {
+  const ids = new Set([id]);
+  for (let i = 0; i < 3; i++) for (const c of q.all("SELECT id,parent_id FROM categories")) if (ids.has(c.parent_id)) ids.add(c.id);
+  return [...ids];
+}
 
 function newSession(u) { return A.signJWT({ id: u.id, v: u.token_ver }); }
 
@@ -40,7 +46,11 @@ api.get("/api/bootstrap", { optionalAuth: true }, ({ user }) => {
   const tot = rewards.reduce((s, r) => s + r.chance, 0) || 1;
   return {
     site: publicSite(),
-    categories: q.all("SELECT * FROM categories WHERE active=1 ORDER BY sort, id").map(catRow),
+    categories: (() => {
+      const counts = Object.fromEntries(q.all("SELECT category_id c, COUNT(*) n FROM products WHERE active=1 GROUP BY category_id").map((r) => [r.c, r.n]));
+      const rows = q.all("SELECT * FROM categories WHERE active=1 ORDER BY sort, id");
+      return rows.map((c) => ({ ...catRow(c), count: catFamily(c.id).reduce((s, i) => s + (counts[i] || 0), 0) }));
+    })(),
     banners: q.all("SELECT id,title,subtitle,image,link FROM banners WHERE active=1 ORDER BY sort, id"),
     shortcuts: q.all("SELECT id,title,description,icon FROM shortcuts ORDER BY sort, id"),
     faqs: q.all("SELECT id,question,answer FROM faqs ORDER BY sort, id"),
@@ -60,7 +70,7 @@ api.get("/api/bootstrap", { optionalAuth: true }, ({ user }) => {
 
 api.get("/api/products", { optionalAuth: true }, ({ query, user }) => {
   const where = ["p.active=1"], params = [];
-  if (query.cat) { where.push("p.category_id=?"); params.push(int(query.cat)); }
+  if (query.cat) { const fam = catFamily(int(query.cat)); where.push(`p.category_id IN (${fam.map(() => "?").join(",")})`); params.push(...fam); }
   if (query.q) {
     const like = `%${str(query.q, 60).replace(/[%_]/g, "")}%`;
     where.push("(p.name LIKE ? OR p.description LIKE ? OR p.tags LIKE ?)"); params.push(like, like, like);
@@ -111,6 +121,10 @@ api.get("/api/leaderboard", () => {
   const products = q.all(`SELECT oi.product_id id, oi.product_name name, COUNT(*) sold FROM order_items oi JOIN orders o ON o.id=oi.order_id
       WHERE o.status<>'refunded' AND oi.refunded=0 AND o.created_at >= datetime('now','-30 days') GROUP BY oi.product_id ORDER BY sold DESC LIMIT 10`);
   return { buyers, products };
+});
+api.get("/api/suggest", ({ query }) => {
+  const t = str(query.q, 40).replace(/[%_]/g, ""); if (t.length < 1) return { items: [] };
+  return { items: q.all("SELECT id,name,price,image FROM products WHERE active=1 AND (name LIKE ? OR tags LIKE ?) ORDER BY sold_count DESC LIMIT 6", `%${t}%`, `%${t}%`).map((p) => ({ id: p.id, name: p.name, price: p.price, image: p.image })) };
 });
 api.get("/api/recent-sales", () =>
   q.all(`SELECT u.username, oi.product_name, o.created_at FROM orders o JOIN users u ON u.id=o.user_id JOIN order_items oi ON oi.order_id=o.id
